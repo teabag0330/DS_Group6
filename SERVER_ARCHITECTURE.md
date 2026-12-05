@@ -336,4 +336,3 @@ score = 9×5 + 4×3 + 6×2 + 1×(−2) = 45 + 12 + 12 − 2 = 67
 5. **搜尋 API 不一致**：文件寫 Google，但 repo 中 `For_HW8` 是 Spring Boot + Tavily。期末要用 Google Custom Search 還是沿用 Tavily、用 JDK HttpServer 還是 Spring Boot，需要統一。本文件依 docx 採 **JDK HttpServer + Google**。
 6. **效能**：10 個候選 × 每頁多個子網頁，逐一下載會很慢。建議 `SearchService` 用 `ExecutorService` 平行下載，並為 `load()` 設定連線/讀取逾時（例如 5 秒）。
 7. **分數正規化**：長文章天生 count 較多，可能壓過短而精準的文章。可考慮之後加入「依文字長度正規化」或對單一關鍵字的 count 設上限。
-8. **成員名字**：README 寫「李宏歷」，docx 寫「林宏歷」，請確認。
