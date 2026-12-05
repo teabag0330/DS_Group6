@@ -1,0 +1,6 @@
+target/
+# 含有真實 API 金鑰的設定檔，不可上傳
+src/main/resources/secrets.properties
+.DS_Store
+.idea/
+.vscode/

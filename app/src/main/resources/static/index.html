@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Group6 Search — 3C 資訊推薦系統</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f4f6f9;
+            margin: 0;
+            color: #333333;
+        }
+        .container {
+            max-width: 820px;
+            margin: 0 auto;
+            padding: 32px 16px;
+        }
+        h1 {
+            text-align: center;
+            font-size: 36px;
+            margin: 24px 0 20px;
+            color: #007BFF;
+        }
+        h1 span { color: #333333; }
+        form {
+            display: flex;
+            gap: 10px;
+            background: #ffffff;
+            padding: 10px;
+            border-radius: 10px;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+        }
+        input {
+            flex: 1;
+            padding: 10px 14px;
+            border: 1px solid #cccccc;
+            border-radius: 5px;
+            font-size: 16px;
+        }
+        button {
+            padding: 10px 22px;
+            background-color: #007BFF;
+            border: none;
+            border-radius: 5px;
+            color: #ffffff;
+            font-size: 16px;
+            cursor: pointer;
+        }
+        button:disabled { background-color: #8fbfff; cursor: wait; }
+        #status {
+            margin: 16px 4px 10px;
+            color: #666666;
+            font-size: 14px;
+        }
+        .derived {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+        .chip {
+            background: #e7f1ff;
+            color: #0056b3;
+            border: 1px solid #b6d4fe;
+            border-radius: 999px;
+            padding: 4px 12px;
+            font-size: 13px;
+            cursor: pointer;
+        }
+        .result {
+            background: #ffffff;
+            padding: 16px 18px;
+            margin-bottom: 14px;
+            border-radius: 10px;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.06);
+        }
+        .result-header {
+            display: flex;
+            align-items: baseline;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .score-badge {
+            background: #222222;
+            color: #ffffff;
+            font-size: 13px;
+            padding: 2px 8px;
+            border-radius: 6px;
+        }
+        .result a.title {
+            font-size: 18px;
+            color: #1a0dab;
+            text-decoration: none;
+            font-weight: 600;
+        }
+        .result a.title:hover { text-decoration: underline; }
+        .url {
+            font-size: 13px;
+            color: #188038;
+            margin: 4px 0 6px;
+            word-break: break-all;
+        }
+        .snippet {
+            font-size: 14px;
+            color: #555555;
+            line-height: 1.5;
+            margin-bottom: 8px;
+        }
+        .tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .tag-pos {
+            background: #e6f4ea;
+            color: #137333;
+            font-size: 12px;
+            padding: 2px 8px;
+            border-radius: 4px;
+        }
+        .tag-neg {
+            background: #fce8e6;
+            color: #c5221f;
+            font-size: 12px;
+            padding: 2px 8px;
+            border-radius: 4px;
+        }
+        .subpages {
+            margin-top: 8px;
+            font-size: 12px;
+            color: #666666;
+        }
+        .message {
+            text-align: center;
+            padding: 32px;
+            background: #ffffff;
+            border-radius: 10px;
+            color: #666666;
+        }
+        .message.error { color: #c0392b; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>Group6 <span>3C Search</span></h1>
+
+    <form id="searchForm">
+        <input type="text" id="query" placeholder="輸入 3C 產品關鍵字，例如：筆電 散熱" autocomplete="off" autofocus>
+        <button type="submit" id="searchBtn">搜尋</button>
+    </form>
+
+    <p id="status"></p>
+    <div id="derived" class="derived"></div>
+    <div id="results"></div>
+</div>
+
+<script>
+    const form = document.getElementById('searchForm');
+    const input = document.getElementById('query');
+    const btn = document.getElementById('searchBtn');
+    const statusEl = document.getElementById('status');
+    const derivedEl = document.getElementById('derived');
+    const resultsEl = document.getElementById('results');
+
+    form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        doSearch(input.value.trim());
+    });
+
+    function showMessage(text, isError) {
+        resultsEl.innerHTML = '';
+        const div = document.createElement('div');
+        div.className = 'message' + (isError ? ' error' : '');
+        div.textContent = text;
+        resultsEl.appendChild(div);
+    }
+
+    function doSearch(q) {
+        if (!q) {
+            statusEl.textContent = '';
+            derivedEl.innerHTML = '';
+            showMessage('請輸入搜尋字詞。', false);
+            return;
+        }
+        input.value = q;
+        btn.disabled = true;
+        statusEl.textContent = '搜尋與計算網站分數中…';
+        derivedEl.innerHTML = '';
+        resultsEl.innerHTML = '';
+        history.replaceState(null, '', '?q=' + encodeURIComponent(q));
+
+        fetch('/api/search?q=' + encodeURIComponent(q))
+            .then(resp => resp.json())
+            .then(data => {
+                if (data.error) {
+                    statusEl.textContent = '';
+                    showMessage(data.error, true);
+                    return;
+                }
+                const results = data.results || [];
+                statusEl.textContent = '「' + q + '」共找到 ' + results.length + ' 筆結果（來源：' + data.provider + '）';
+                renderDerived(q, data.derivedKeywords || []);
+                if (results.length === 0) {
+                    showMessage('沒有找到與「' + q + '」相關的結果。', false);
+                    return;
+                }
+                renderResults(results);
+            })
+            .catch(() => {
+                statusEl.textContent = '';
+                showMessage('搜尋失敗，請稍後再試。', true);
+            })
+            .finally(() => { btn.disabled = false; });
+    }
+
+    function renderDerived(baseQuery, keywords) {
+        derivedEl.innerHTML = '';
+        for (const k of keywords) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'chip';
+            chip.textContent = '+ ' + k;
+            chip.onclick = () => doSearch(baseQuery + ' ' + k);
+            derivedEl.appendChild(chip);
+        }
+    }
+
+    function renderResults(results) {
+        resultsEl.innerHTML = '';
+        for (const r of results) {
+            const item = document.createElement('div');
+            item.className = 'result';
+
+            const header = document.createElement('div');
+            header.className = 'result-header';
+
+            const badge = document.createElement('span');
+            badge.className = 'score-badge';
+            badge.textContent = '#' + r.rank + '｜' + Number(r.score).toFixed(1) + ' 分';
+
+            const a = document.createElement('a');
+            a.className = 'title';
+            a.href = r.url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.textContent = r.title;
+
+            header.append(badge, a);
+
+            const url = document.createElement('div');
+            url.className = 'url';
+            url.textContent = r.url;
+
+            const snippet = document.createElement('div');
+            snippet.className = 'snippet';
+            snippet.textContent = r.snippet || '';
+
+            const tags = document.createElement('div');
+            tags.className = 'tags';
+            for (const kw of (r.keywords || []).slice(0, 8)) {
+                const tag = document.createElement('span');
+                tag.className = kw.weight >= 0 ? 'tag-pos' : 'tag-neg';
+                const sign = kw.weight > 0 ? '+' : '';
+                tag.textContent = kw.name + ' ×' + kw.count + ' (' + sign + kw.weight + ')';
+                tags.appendChild(tag);
+            }
+
+            item.append(header, url, snippet, tags);
+
+            if (r.subpageCount > 0) {
+                const sub = document.createElement('div');
+                sub.className = 'subpages';
+                sub.textContent = '包含 ' + r.subpageCount + ' 個同網域子網頁（主頁 ' + Number(r.pageScore).toFixed(1) + ' 分）';
+                item.appendChild(sub);
+            }
+
+            resultsEl.appendChild(item);
+        }
+    }
+
+    const initial = new URLSearchParams(location.search).get('q');
+    if (initial) {
+        doSearch(initial.trim());
+    }
+</script>
+</body>
+</html>
