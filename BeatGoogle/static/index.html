@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Beat Google — 3C 資訊搜尋</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", "Segoe UI", sans-serif;
+            background: #f4f6f9;
+            color: #222;
+        }
+        .container {
+            max-width: 760px;
+            margin: 0 auto;
+            padding: 18vh 20px 40px;
+            transition: padding-top 0.25s ease;
+        }
+        .container.searched { padding-top: 24px; }
+        h1 {
+            text-align: center;
+            font-size: 44px;
+            margin: 0 0 8px;
+            color: #1a73e8;
+            letter-spacing: 1px;
+            cursor: pointer;
+        }
+        h1 span { color: #222; }
+        .tagline { text-align: center; color: #666; margin: 0 0 24px; }
+        .container.searched h1 { font-size: 26px; text-align: left; }
+        .container.searched .tagline { display: none; }
+        form {
+            display: flex;
+            gap: 8px;
+            background: #fff;
+            padding: 8px;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+        }
+        input {
+            flex: 1;
+            min-width: 0;
+            padding: 12px 14px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            font-size: 16px;
+        }
+        input:focus { outline: none; border-color: #1a73e8; }
+        button {
+            padding: 12px 22px;
+            background: #1a73e8;
+            border: none;
+            border-radius: 8px;
+            color: #fff;
+            font-size: 16px;
+            cursor: pointer;
+        }
+        button:hover { background: #1558b0; }
+        button:disabled { background: #8ab4f8; cursor: wait; }
+        #status { margin: 18px 4px 10px; color: #777; font-size: 14px; min-height: 1em; }
+        #status.error { color: #c5221f; }
+        .result {
+            background: #fff;
+            padding: 16px 20px;
+            margin-bottom: 12px;
+            border-radius: 10px;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+        }
+        .result .head { display: flex; gap: 10px; align-items: baseline; }
+        .result .rank { color: #999; font-size: 14px; min-width: 1.6em; }
+        .result a.title { font-size: 18px; color: #1a0dab; text-decoration: none; }
+        .result a.title:hover { text-decoration: underline; }
+        .result .url { font-size: 13px; color: #188038; margin: 4px 0 6px; word-break: break-all; }
+        .result .snippet {
+            font-size: 14px;
+            line-height: 1.6;
+            color: #4d5156;
+            margin: 0;
+            display: -webkit-box;
+            -webkit-line-clamp: 3;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+        /* 關鍵字權重面板 */
+        details.panel {
+            background: #fff;
+            margin-top: 10px;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+            padding: 10px 14px;
+            font-size: 14px;
+        }
+        details.panel summary { cursor: pointer; color: #444; user-select: none; }
+        .panel-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 8px; }
+        .panel-bar label { color: #555; }
+        .panel-bar select, .kw-row input {
+            padding: 6px 8px; font-size: 14px; border: 1px solid #ddd; border-radius: 6px;
+        }
+        .panel-bar .spacer { flex: 1; }
+        .small-btn {
+            padding: 6px 12px; font-size: 13px; background: #eef3fd; color: #1a73e8; border-radius: 6px;
+        }
+        .small-btn:hover { background: #dbe6fb; }
+        .kw-grid {
+            display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px;
+            max-height: 300px; overflow-y: auto; padding: 2px;
+        }
+        .kw-row { display: flex; gap: 4px; align-items: center; }
+        .kw-row input.kw-name { flex: 1; min-width: 0; }
+        .kw-row input.kw-weight { width: 64px; flex: none; }
+        .kw-row input.neg { color: #c5221f; }
+        .kw-row button {
+            padding: 4px 8px; font-size: 14px; background: none; color: #999; flex: none;
+        }
+        .kw-row button:hover { background: #fde8e7; color: #c5221f; }
+        .hint { color: #888; font-size: 12px; margin: 8px 0 2px; }
+
+        /* 結果卡片的分數與關鍵字 */
+        .result .score {
+            margin-left: auto; white-space: nowrap; font-size: 13px; font-weight: 600;
+            padding: 2px 8px; border-radius: 10px; background: #e6f4ea; color: #137333;
+        }
+        .result .score.neg { background: #fce8e6; color: #c5221f; }
+        .result .score.zero { background: #f1f3f4; color: #777; }
+        .result .meta { font-size: 12px; color: #999; margin-top: 8px; }
+        .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+        .chip {
+            font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #e8f0fe; color: #1a73e8;
+        }
+        .chip.neg { background: #fce8e6; color: #c5221f; }
+        .chip.query { background: #fef7e0; color: #b06000; font-weight: 600; }
+        .result.off-topic { opacity: 0.6; }
+        .result .meta .warn { color: #b06000; }
+        @media (max-width: 520px) {
+            h1 { font-size: 34px; }
+            button { padding: 12px 14px; }
+        }
+    </style>
+</head>
+<body>
+<div class="container" id="container">
+    <h1 id="logo">Beat <span>Google</span></h1>
+    <p class="tagline">以關鍵字權重找到真正有用的 3C 資訊</p>
+
+    <form id="searchForm">
+        <input id="q" type="search" placeholder="例如：筆電 散熱、iPhone 續航" autocomplete="off" autofocus>
+        <button id="btn" type="submit">搜尋</button>
+    </form>
+
+    <details class="panel" id="kwPanel">
+        <summary id="kwSummary">關鍵字權重設定</summary>
+        <div class="panel-bar">
+            <label>候選數
+                <select id="max">
+                    <option>10</option><option>20</option><option>30</option>
+                </select>
+            </label>
+            <label>顯示前
+                <select id="topK">
+                    <option value="0">全部</option><option>3</option><option>5</option><option>10</option>
+                </select>
+            </label>
+            <label><input type="checkbox" id="topic" checked> 自動加上主題詞（search_terms.txt）</label>
+            <span class="spacer"></span>
+            <button type="button" class="small-btn" id="addKw">＋ 新增關鍵字</button>
+            <button type="button" class="small-btn" id="resetKw">重設為預設</button>
+        </div>
+        <div class="kw-grid" id="kwGrid"></div>
+        <p class="hint">權重為正數加分、負數扣分（例如廣告字眼）。修改會保存在這個瀏覽器；預設值來自伺服器的 keywords.txt。</p>
+    </details>
+
+    <div id="status"></div>
+    <div id="results"></div>
+</div>
+
+<script>
+    const $ = (id) => document.getElementById(id);
+    const fmt = (n) => Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, "");
+
+    // ---------- 關鍵字權重 ----------
+    const STORE_KEY = "beatgoogle.keywords";
+    const kwGrid = $("kwGrid");
+    let defaultKeywords = [];
+
+    function addKwRow(name = "", weight = 1, focus = false) {
+        const row = document.createElement("div");
+        row.className = "kw-row";
+        const n = document.createElement("input");
+        n.className = "kw-name"; n.value = name; n.placeholder = "關鍵字"; n.maxLength = 50;
+        const w = document.createElement("input");
+        w.className = "kw-weight"; w.type = "number"; w.step = "0.5"; w.value = weight;
+        const del = document.createElement("button");
+        del.type = "button"; del.textContent = "✕"; del.title = "刪除";
+        const sync = () => { w.classList.toggle("neg", Number(w.value) < 0); saveKeywords(); };
+        n.addEventListener("input", sync);
+        w.addEventListener("input", sync);
+        del.addEventListener("click", () => { row.remove(); saveKeywords(); });
+        row.append(n, w, del);
+        kwGrid.append(row);
+        w.classList.toggle("neg", Number(weight) < 0);
+        if (focus) n.focus();
+    }
+
+    function readKeywords() {
+        return [...kwGrid.querySelectorAll(".kw-row")]
+            .map(row => ({ name: row.children[0].value.trim(), weight: Number(row.children[1].value) }))
+            .filter(k => k.name && Number.isFinite(k.weight));
+    }
+
+    function setKeywords(list) {
+        kwGrid.replaceChildren();
+        for (const k of list) addKwRow(k.name, k.weight);
+        updateSummary();
+    }
+
+    function updateSummary() {
+        const list = readKeywords();
+        const pos = list.filter(k => k.weight > 0).length, neg = list.filter(k => k.weight < 0).length;
+        $("kwSummary").textContent = `關鍵字權重設定（正向 ${pos}、負向 ${neg}）`;
+    }
+
+    function saveKeywords() {
+        localStorage.setItem(STORE_KEY, JSON.stringify(readKeywords()));
+        updateSummary();
+    }
+
+    async function loadKeywords() {
+        try {
+            const resp = await fetch("/api/keywords");
+            defaultKeywords = (await resp.json()).keywords || [];
+        } catch { defaultKeywords = []; }
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(STORE_KEY)); } catch {}
+        setKeywords(Array.isArray(saved) ? saved : defaultKeywords);
+    }
+
+    const TOPIC_KEY = "beatgoogle.topic";
+    $("topic").checked = localStorage.getItem(TOPIC_KEY) !== "0";
+    $("topic").addEventListener("change", () => localStorage.setItem(TOPIC_KEY, $("topic").checked ? "1" : "0"));
+
+    $("addKw").addEventListener("click", () => { addKwRow("", 1, true); kwGrid.scrollTop = kwGrid.scrollHeight; });
+    $("resetKw").addEventListener("click", () => {
+        localStorage.removeItem(STORE_KEY);
+        setKeywords(defaultKeywords);
+    });
+    const container = $("container"), input = $("q"), btn = $("btn"),
+          statusEl = $("status"), resultsEl = $("results");
+
+    function setStatus(text, isError = false) {
+        statusEl.textContent = text;
+        statusEl.className = isError ? "error" : "";
+    }
+
+    // 只允許 http/https 連結，避免 javascript: 之類的網址
+    function safeUrl(url) {
+        try {
+            const u = new URL(url);
+            return (u.protocol === "http:" || u.protocol === "https:") ? u.href : "#";
+        } catch { return "#"; }
+    }
+
+    let queryTerms = new Set();
+
+    function render(results, query) {
+        queryTerms = new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean));
+        resultsEl.replaceChildren();
+        for (const r of results) {
+            const card = document.createElement("div");
+            card.className = "result" + (r.matchesQuery ? "" : " off-topic");
+
+            const head = document.createElement("div");
+            head.className = "head";
+            const rank = document.createElement("span");
+            rank.className = "rank";
+            rank.textContent = r.rank + ".";
+            const a = document.createElement("a");
+            a.className = "title";
+            a.href = safeUrl(r.url);
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = r.name;
+            const score = document.createElement("span");
+            score.className = "score" + (r.score < 0 ? " neg" : r.score === 0 ? " zero" : "");
+            score.textContent = fmt(r.score) + " 分";
+            score.title = "Σ(出現次數 × 權重)";
+            head.append(rank, a, score);
+
+            const url = document.createElement("div");
+            url.className = "url";
+            url.textContent = r.url;
+
+            const snippet = document.createElement("p");
+            snippet.className = "snippet";
+            snippet.textContent = r.snippet;
+
+            // 主要匹配關鍵字：依貢獻（絕對值）由大到小
+            const chips = document.createElement("div");
+            chips.className = "chips";
+            const isQuery = (k) => queryTerms.has(k.name.toLowerCase());
+            // 搜尋字詞排最前，其餘依貢獻（絕對值）由大到小
+            const kws = [...r.keywords].sort((x, y) =>
+                (isQuery(y) - isQuery(x)) || (Math.abs(y.score) - Math.abs(x.score)));
+            for (const k of kws.slice(0, 12)) {
+                const chip = document.createElement("span");
+                chip.className = "chip" + (isQuery(k) ? " query" : k.score < 0 ? " neg" : "");
+                chip.textContent = `${k.name} ×${k.count}`;
+                chip.title = `出現 ${k.count} 次 × 權重 ${fmt(k.weight)} = ${fmt(k.score)}`;
+                chips.append(chip);
+            }
+
+            const meta = document.createElement("div");
+            meta.className = "meta";
+            meta.textContent = `原搜尋排名 #${r.searchRank}` +
+                (r.fetched ? "" : `｜無法抓取網頁（${r.fetchError || "未知原因"}），以摘要計分`);
+            if (!r.matchesQuery) {
+                const warn = document.createElement("span");
+                warn.className = "warn";
+                warn.textContent = "｜未提及搜尋字詞";
+                meta.append(warn);
+            }
+
+            card.append(head, url, snippet);
+            if (kws.length) card.append(chips);
+            card.append(meta);
+            resultsEl.append(card);
+        }
+    }
+
+    async function search(q, pushHistory = true) {
+        q = q.trim();
+        if (!q) return;
+        input.value = q;
+        container.classList.add("searched");
+        btn.disabled = true;
+        setStatus("搜尋中…（需下載每個網頁並計分，約需數秒）");
+        resultsEl.replaceChildren();
+        if (pushHistory) history.pushState({ q }, "", "?q=" + encodeURIComponent(q));
+
+        try {
+            const resp = await fetch("/api/search", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    q,
+                    max: Number($("max").value),
+                    topK: Number($("topK").value),
+                    topic: $("topic").checked,
+                    keywords: readKeywords(),
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
+            if (data.results.length === 0) {
+                setStatus(`實際搜尋「${data.searchQuery}」，找不到相關結果。`);
+            } else {
+                setStatus(`實際搜尋「${data.searchQuery}」，依關鍵字權重排序，共 ${data.results.length} 筆（來源：${data.engine}，` +
+                    `${data.keywordCount} 個關鍵字，${(data.elapsedMs / 1000).toFixed(2)} 秒）`);
+                render(data.results, data.query);
+            }
+        } catch (err) {
+            setStatus("搜尋失敗：" + err.message, true);
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    $("searchForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        search(input.value);
+    });
+
+    function resetHome() {
+        input.value = "";
+        resultsEl.replaceChildren();
+        setStatus("");
+        container.classList.remove("searched");
+        input.focus();
+    }
+
+    $("logo").addEventListener("click", () => {
+        history.pushState({}, "", "/");
+        resetHome();
+    });
+
+    // 支援 ?q= 網址與上一頁 / 下一頁
+    window.addEventListener("popstate", () => {
+        const q = new URLSearchParams(location.search).get("q");
+        if (q) search(q, false); else resetHome();
+    });
+    const initial = new URLSearchParams(location.search).get("q");
+    loadKeywords().then(() => { if (initial) search(initial, false); });
+</script>
+</body>
+</html>

@@ -1,0 +1,163 @@
+import java.util.List;
+import model.Keyword;
+import model.KeywordList;
+import model.MaxHeap;
+import model.WebNode;
+import model.WebPage;
+import model.WebTree;
+import service.RankingService;
+import service.WordCounter;
+import util.KeywordLoader;
+
+/** 不需網路的自我測試：./test.sh */
+public class SelfTest {
+
+    private static int passed = 0;
+
+    public static void main(String[] args) {
+        testKeywordList();
+        testWordCounter();
+        testWebPageScore();
+        testMaxHeapAndRanking();
+        testWebTree();
+        testKeywordLoader();
+        testTopicTerms();
+        testQueryMatchFirst();
+        System.out.println("\n全部通過（" + passed + " 項檢查）");
+    }
+
+    static void testKeywordList() {
+        KeywordList list = new KeywordList();
+        list.add(new Keyword("散熱", 3, 2.0));
+        list.add(new Keyword("續航", 1, 5.0));
+        list.add(new Keyword("RAM", 3, 1.0));
+        list.add(new Keyword("GB", 1, 5.0));      // 與「續航」排序鍵相同 → 排在它後面
+        list.add(new Keyword("重量", 2, 1.5));
+        // 依 count 遞增，再依 weight 遞增，相同時保持插入順序
+        check(list.toString().equals("[續航,1,5.0] [GB,1,5.0] [重量,2,1.5] [RAM,3,1.0] [散熱,3,2.0]"), "add 排序");
+        check(list.outputIndex(0).equals("[續航,1,5.0]"), "outputIndex");
+        check(list.outputIndex(9).equals("InvalidOperation"), "outputIndex 越界");
+        check(list.outputCount(3).equals("[RAM,3,1.0] [散熱,3,2.0]"), "outputCount");
+        check(list.outputCount(7).equals("NotFound"), "outputCount NotFound");
+        check(list.outputHas("續").equals("[續航,1,5.0]"), "outputHas");
+        check(list.outputName("GB").equals("[GB,1,5.0]"), "outputName");
+        check(list.outputFirstN(2).equals("[續航,1,5.0] [GB,1,5.0]"), "outputFirstN");
+        check(list.outputFirstN(6).equals("InvalidOperation"), "outputFirstN 超過 size");
+        check(list.outputScore() == 5 + 5 + 3 + 3 + 6, "outputScore");
+
+        list.deleteIndex(1);
+        check(list.size() == 4 && list.outputName("GB").equals("NotFound"), "deleteIndex");
+        list.deleteCount(3);
+        check(list.toString().equals("[續航,1,5.0] [重量,2,1.5]"), "deleteCount");
+        list.add(new Keyword("續航測試", 0, 4));
+        list.deleteHas("續航");
+        check(list.toString().equals("[重量,2,1.5]"), "deleteHas");
+        list.deleteName("重量");
+        check(list.isEmpty() && list.getHead() == null, "deleteName");
+        list.add(new Keyword("a", 1, 1));
+        list.add(new Keyword("b", 2, 1));
+        list.deleteFirstN(1);
+        check(list.toString().equals("[b,2,1.0]"), "deleteFirstN");
+    }
+
+    static void testWordCounter() {
+        String html = "<html><head><style>.ram{color:red}</style><script>var GB='GB';</script></head>"
+                + "<body><h1>筆電散熱評測</h1><p>16GB RAM、512 GB SSD，散熱表現好。"
+                + "program comment shopping</p><!-- 散熱 --></body></html>";
+        WordCounter wc = new WordCounter("https://example.com", html);
+        check(wc.count("散熱") == 2, "中文計數（不含註解）");
+        check(wc.count("gb") == 2, "英文不分大小寫、數字相鄰可算、不算 script");
+        check(wc.count("RAM") == 1, "RAM 不算到 program / style");
+        check(wc.count("mm") == 0, "mm 不算到 comment");
+        check(wc.count("ppi") == 0, "ppi 不算到 shopping");
+        check(wc.count("") == 0, "空字串");
+        check(new WordCounter("https://x").count("a") == 0, "未載入回傳 0");
+    }
+
+    static void testWebPageScore() {
+        WebPage p = page("A", 1, "<p>續航 續航 加入購物車</p>");
+        p.calculateScore(List.of(new Keyword("續航", 3), new Keyword("加入購物車", -2), new Keyword("散熱", 5)));
+        check(p.getScore() == 3 * 2 - 2, "WebPage 分數 Σ(count×weight)");
+        check(p.getKeywords().size() == 2, "只記錄有出現的關鍵字");
+        check(p.getHtml().contains("續航"), "getHtml");
+    }
+
+    static void testMaxHeapAndRanking() {
+        List<Keyword> keys = List.of(new Keyword("x", 1));
+        WebPage a = page("a", 1, "x");
+        WebPage b = page("b", 2, "x x x");
+        WebPage c = page("c", 3, "x x");
+        WebPage d = page("d", 4, "x x x");   // 與 b 同分，但原排名較後
+        WebPage e = page("e", 5, "");
+        for (WebPage p : List.of(a, b, c, d, e)) p.calculateScore(keys);
+
+        MaxHeap heap = new MaxHeap(List.of(a, b, c, d, e));
+        check(heap.size() == 5 && heap.peek() == b, "建 Heap、peek");
+        heap.insert(page("z", 0, ""));
+        check(heap.size() == 6, "insert");
+
+        List<WebPage> top3 = new RankingService().rank(List.of(e, d, c, b, a), 3);
+        check(top3.equals(List.of(b, d, c)), "rank Top-K（同分依原排名）");
+        check(new RankingService().rank(List.of(a), 10).size() == 1, "topK 大於數量");
+        check(new MaxHeap().extractMax() == null, "空 Heap");
+    }
+
+    static void testWebTree() {
+        WebNode root = new WebNode(page("root", 1, "x"));
+        WebNode c1 = new WebNode(page("c1", 2, "x x"));
+        WebNode c2 = new WebNode(page("c2", 3, "x x x"));
+        WebNode g1 = new WebNode(page("g1", 4, "x"));
+        root.addChild(c1);
+        root.addChild(c2);
+        c1.addChild(g1);
+        WebTree tree = new WebTree(root);
+        tree.calculateScores(List.of(new Keyword("x", 2)));
+        check(g1.getNodeScore() == 2 && c1.getNodeScore() == 6 && c2.getNodeScore() == 6, "postOrder 子樹分數");
+        check(root.getNodeScore() == 14 && g1.getParent() == c1, "root 累積分數、parent");
+        check(tree.toTreeString().equals("(root,14.0)\n\t(c1,6.0)\n\t\t(g1,2.0)\n\t(c2,6.0)\n"), "preOrder 輸出");
+        tree.printTree();
+    }
+
+    static void testKeywordLoader() {
+        List<Keyword> keys = KeywordLoader.parse(List.of(
+                "# 註解", "", "續航, 3", "  NAND flash ,1.5", "折扣碼,-3", "壞行", "x, abc", "續航, 9", "散熱，2"), "test");
+        check(keys.size() == 4, "KeywordLoader 筆數");
+        check(keys.get(1).getName().equals("NAND flash") && keys.get(1).getWeight() == 1.5, "名稱含空白");
+        check(keys.get(2).getWeight() == -3, "負權重");
+        check(keys.get(0).getWeight() == 3, "重複只取第一次");
+        check(keys.get(3).getName().equals("散熱"), "全形逗號");
+    }
+
+    static void testTopicTerms() {
+        check(service.SearchService.withTopicTerms("川普", List.of("3C")).equals("川普 3C"), "主題詞放後面");
+        check(service.SearchService.withTopicTerms("3c 筆電", List.of("3C")).equals("3c 筆電"), "已包含不重複加");
+        check(service.SearchService.withTopicTerms(" 手機 ", List.of()).equals("手機"), "沒有主題詞");
+    }
+
+    static void testQueryMatchFirst() {
+        check(service.SearchService.queryTerms(" 川普  關稅 川普 ").equals(List.of("川普", "關稅")), "queryTerms 切詞去重");
+        List<Keyword> keys = List.of(new Keyword("3C資訊", 10), new Keyword("川普", 5));
+        WebPage spam = page("spam", 1, "3C資訊 3C資訊 3C資訊 3C資訊");    // 40 分，沒提到川普
+        WebPage news = page("news", 2, "川普 3C 關稅");                    // 5 分，有提到川普
+        for (WebPage p : List.of(spam, news)) {
+            p.calculateScore(keys);
+            p.markQueryMatch(List.of("川普"));
+        }
+        check(!spam.matchesQuery() && news.matchesQuery(), "markQueryMatch");
+        check(new RankingService().rank(List.of(spam, news), 2).get(0) == spam, "排序只看分數");
+    }
+
+    // ---- 工具 ----
+
+    static WebPage page(String name, int searchRank, String html) {
+        WebPage p = new WebPage("https://example.com/" + name, name, "", new WordCounter("https://example.com/" + name, html));
+        p.setSearchRank(searchRank);
+        return p;
+    }
+
+    static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError("失敗：" + what);
+        passed++;
+        System.out.println("✓ " + what);
+    }
+}
