@@ -40,12 +40,13 @@ public class Main {
             return;
         }
 
-        List<Keyword> keys = KeywordLoader.loadAll(server.WebServer.KEYWORD_FILES);
-        Path termFile = Path.of("search_terms.txt");
+        util.QueryLanguage lang = util.QueryLanguage.detect(query);
+        List<Keyword> keys = KeywordLoader.forLanguage(KeywordLoader.loadAll(server.WebServer.KEYWORD_FILES), lang);
+        Path termFile = lang.topicFile();
         List<String> topic = Files.exists(termFile) ? KeywordLoader.loadTerms(termFile) : List.of();
         SearchService searchService = new SearchService(engine);
-        System.out.printf("搜尋「%s」（%s，關鍵字 %d 個）…%n%n",
-                SearchService.withTopicTerms(query, topic), engine.name(), keys.size());
+        System.out.printf("搜尋「%s」（%s，%s，關鍵字 %d 個）…%n%n",
+                SearchService.withTopicTerms(query, topic), engine.name(), lang.label(), keys.size());
 
         List<WebPage> ranked = searchService.search(query, topic, keys, max, topK);
         for (int i = 0; i < ranked.size(); i++) {

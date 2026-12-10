@@ -1,6 +1,7 @@
 # ============================================================
 #  Beat Google default keywords and weights (English)
 # ------------------------------------------------------------
+#  Used when the query is in English; language-neutral terms live in keywords_common.txt.
 #  Translated from keywords.txt; weights are the same as the original.
 #  Format: keyword, weight
 #    - Positive weight → bonus; negative → penalty (ads, promotions)
@@ -11,9 +12,10 @@
 # ============================================================
 
 # ---------- Positive: aspects ----------
-Samsung,5
-phone,5
-smartphone,5
+Samsung,10
+phone,10
+smartphone,10
+cellphone,10
 consumer electronics, 1
 battery life, 3
 battery, 2

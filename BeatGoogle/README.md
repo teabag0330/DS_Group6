@@ -13,9 +13,13 @@
 3. 命令列版：`javac -encoding UTF-8 -d out $(find src -name "*.java") && java -cp out Main "筆電 散熱" 10 5`
 4. 自我測試（不需網路）：`./test.sh`
 
-## 關鍵字設定：`keywords.txt`、`keywords_zh_cn.txt`、`keywords_en.txt`
+## 關鍵字設定：`keywords*.txt`
 
-三個檔案分別放繁體中文、簡體中文、英文關鍵字，程式依序讀取並合併；不同檔案間重複的關鍵字只採用最先讀到的設定。每行 `關鍵字, 權重`，`#` 開頭為註解。正數加分、負數扣分。
+`keywords.txt`（繁體中文）、`keywords_zh_cn.txt`（簡體中文）、`keywords_en.txt`（英文）、`keywords_common.txt`（不分語言：英文術語、品牌、繁簡相同的詞）。
+搜尋時依使用者輸入的語言自動選用：該語言的檔案 + `keywords_common.txt`（網頁上自己加的關鍵字一律保留）。
+送給搜尋引擎的主題詞也依語言切換：`search_terms.txt`（手機）、`search_terms_zh_cn.txt`（手机）、`search_terms_en.txt`（cellphone）。
+語言判斷：簡體字多於繁體字 → 簡體中文；有其他漢字 → 繁體中文；只有英文字母 → 英文。
+不同檔案間重複的關鍵字只採用最先讀到的設定。每行 `關鍵字, 權重`，`#` 開頭為註解。正數加分、負數扣分。
 
 ```
 散熱, 3
@@ -53,6 +57,8 @@
 keywords.txt                     預設關鍵字與權重：繁體中文（可自行新增）
 keywords_zh_cn.txt               預設關鍵字與權重：簡體中文
 keywords_en.txt                  預設關鍵字與權重：英文
+keywords_common.txt              預設關鍵字與權重：不分語言（每次都用）
+src/util/QueryLanguage.java      判斷搜尋字詞的語言（繁中／簡中／英文）
 src/Main.java                    01 命令列程式入口
 src/server/WebServer.java        前後端橋樑：HTTP 路由、JSON
 src/service/SearchService.java   02 主流程：搜尋候選 → 計分 → Top-K

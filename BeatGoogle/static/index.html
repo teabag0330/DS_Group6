@@ -363,7 +363,7 @@
                 setStatus(`實際搜尋「${data.searchQuery}」，找不到相關結果。`);
             } else {
                 setStatus(`實際搜尋「${data.searchQuery}」，依關鍵字權重排序，共 ${data.results.length} 筆（來源：${data.engine}，` +
-                    `${data.keywordCount} 個關鍵字，${(data.elapsedMs / 1000).toFixed(2)} 秒）`);
+                    `${data.language ? data.language + "，" : ""}${data.keywordCount} 個關鍵字，${(data.elapsedMs / 1000).toFixed(2)} 秒）`);
                 render(data.results, data.query);
             }
         } catch (err) {

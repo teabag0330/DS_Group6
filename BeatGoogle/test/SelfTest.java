@@ -23,6 +23,7 @@ public class SelfTest {
         testKeywordLoader();
         testQueryRatioCap();
         testTitleWeight();
+        testQueryLanguage();
         testTopicTerms();
         testQueryMatchFirst();
         System.out.println("\n全部通過（" + passed + " 項檢查）");
@@ -173,6 +174,25 @@ public class SelfTest {
         double m = WebPage.TITLE_MULTIPLIER;
         check(p.getScore() == 3 + (3 + 2) * m, "標題另外加權：" + p.getScore());
         check(p.getTitleCount("續航") == 1 && p.toJson(1).contains("\"titleCount\":1"), "只在標題的關鍵字也列出");
+    }
+
+    static void testQueryLanguage() {
+        check(util.QueryLanguage.detect("馬里亞納海溝 手機") == util.QueryLanguage.ZH_TW, "繁體中文");
+        check(util.QueryLanguage.detect("马里亚纳海沟 手机") == util.QueryLanguage.ZH_CN, "簡體中文");
+        check(util.QueryLanguage.detect("手机") == util.QueryLanguage.ZH_CN, "手机（Big5 也有的「机」）判為簡體");
+        check(util.QueryLanguage.detect("三星") == util.QueryLanguage.ZH_TW, "繁簡相同視為繁體");
+        check(util.QueryLanguage.detect("iPhone 17 battery") == util.QueryLanguage.EN, "英文");
+        check(util.QueryLanguage.detect("iPhone 續航") == util.QueryLanguage.ZH_TW, "中英混合以中文為準");
+
+        // 篩選：只去掉其他語言檔的詞（用專案裡實際的關鍵字檔）
+        List<Keyword> all = List.of(new Keyword("散熱", 3), new Keyword("散热", 3), new Keyword("cooling", 3),
+                new Keyword("RAM", 2), new Keyword("自訂詞", 1));
+        List<String> tw = KeywordLoader.forLanguage(all, util.QueryLanguage.ZH_TW).stream().map(Keyword::getName).toList();
+        List<String> en = KeywordLoader.forLanguage(all, util.QueryLanguage.EN).stream().map(Keyword::getName).toList();
+        check(tw.equals(List.of("散熱", "RAM", "自訂詞")), "繁中只留繁中＋共用＋自訂：" + tw);
+        check(en.equals(List.of("cooling", "RAM", "自訂詞")), "英文只留英文＋共用＋自訂：" + en);
+        check(util.QueryLanguage.EN.topicFile().toString().equals("search_terms_en.txt")
+                && util.QueryLanguage.ZH_CN.topicFile().toString().equals("search_terms_zh_cn.txt"), "各語言主題詞檔");
     }
 
     static void testTopicTerms() {

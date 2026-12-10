@@ -27,6 +27,7 @@ import service.TavilySearch;
 import util.Config;
 import util.Json;
 import util.KeywordLoader;
+import util.QueryLanguage;
 
 /**
  * 瀏覽器與 Java 搜尋系統之間的橋樑（JDK 內建 HttpServer）。
@@ -41,10 +42,9 @@ public class WebServer {
     private static final Path STATIC_DIR = Path.of("static");
     private static final int DEFAULT_MAX = 10;
     private static final int LIMIT_MAX = 30;
-    /** 預設關鍵字檔：繁中、簡中、英文三個版本，依序合併 */
+    /** 預設關鍵字檔：繁中、簡中、英文三個版本 + 共用檔，依序合併；搜尋時再依查詢語言篩選 */
     public static final List<Path> KEYWORD_FILES = List.of(
-            Path.of("keywords.txt"), Path.of("keywords_zh_cn.txt"), Path.of("keywords_en.txt"));
-    private static final Path SEARCH_TERM_FILE = Path.of("search_terms.txt");
+            QueryLanguage.ZH_TW.file(), QueryLanguage.ZH_CN.file(), QueryLanguage.EN.file(), QueryLanguage.COMMON_FILE);
     private static final int MAX_BODY_BYTES = 64 * 1024;
     private static final int MAX_KEYWORDS = 200;
     private static final int MAX_KEYWORD_LENGTH = 50;
@@ -195,7 +195,11 @@ public class WebServer {
                 }
             }
 
-            List<String> topic = req.topic ? topicTerms() : List.<String>of();
+            // 依使用者輸入的語言，只用該語言（＋共用）的預設關鍵字與主題詞
+            QueryLanguage lang = QueryLanguage.detect(q);
+            keys = KeywordLoader.forLanguage(keys, lang);
+
+            List<String> topic = req.topic ? topicTerms(lang) : List.<String>of();
             String searchQuery = SearchService.withTopicTerms(q, topic);
 
             long t0 = System.currentTimeMillis();
@@ -221,6 +225,7 @@ public class WebServer {
                     .append(",\"engine\":").append(Json.quote(searchService.engineName()))
                     .append(",\"elapsedMs\":").append(elapsed)
                     .append(",\"keywordCount\":").append(keys.size())
+                    .append(",\"language\":").append(Json.quote(lang.label()))
                     .append(",\"topK\":").append(topK)
                     .append(",\"results\":[");
             for (int i = 0; i < pages.size(); i++) {
@@ -229,7 +234,8 @@ public class WebServer {
             }
             json.append("]}");
 
-            System.out.printf("搜尋「%s」→ %d 筆（關鍵字 %d 個），%d ms%n", searchQuery, pages.size(), keys.size(), elapsed);
+            System.out.printf("搜尋「%s」→ %d 筆（%s，關鍵字 %d 個），%d ms%n",
+                    searchQuery, pages.size(), lang.label(), keys.size(), elapsed);
             send(ex, 200, "application/json; charset=UTF-8", json.toString());
         }
     }
@@ -240,11 +246,12 @@ public class WebServer {
     }
 
     /** 主題詞檔不存在或讀取失敗時視為沒有主題詞 */
-    private List<String> topicTerms() {
+    private List<String> topicTerms(QueryLanguage lang) {
+        Path file = lang.topicFile();
         try {
-            return Files.exists(SEARCH_TERM_FILE) ? KeywordLoader.loadTerms(SEARCH_TERM_FILE) : List.of();
+            return Files.exists(file) ? KeywordLoader.loadTerms(file) : List.of();
         } catch (IOException e) {
-            System.err.println("無法讀取 " + SEARCH_TERM_FILE + "：" + e.getMessage());
+            System.err.println("無法讀取 " + file + "：" + e.getMessage());
             return List.of();
         }
     }
