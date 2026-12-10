@@ -13,9 +13,9 @@
 3. 命令列版：`javac -encoding UTF-8 -d out $(find src -name "*.java") && java -cp out Main "筆電 散熱" 10 5`
 4. 自我測試（不需網路）：`./test.sh`
 
-## 關鍵字設定：`keywords.txt`
+## 關鍵字設定：`keywords.txt`、`keywords_zh_cn.txt`、`keywords_en.txt`
 
-每行 `關鍵字, 權重`，`#` 開頭為註解。正數加分、負數扣分。
+三個檔案分別放繁體中文、簡體中文、英文關鍵字，程式依序讀取並合併；不同檔案間重複的關鍵字只採用最先讀到的設定。每行 `關鍵字, 權重`，`#` 開頭為註解。正數加分、負數扣分。
 
 ```
 散熱, 3
@@ -25,7 +25,7 @@
 
 - 修改後**不用重啟**，下一次搜尋就會套用（伺服器每次搜尋重新讀檔）
 - 英文不分大小寫，且只比對完整單字（`RAM` 不會算到 `program`）
-- 網頁上的「關鍵字權重設定」面板可以臨時調整，存在瀏覽器 localStorage；按「重設為預設」回到 keywords.txt
+- 網頁上的「關鍵字權重設定」面板可以臨時調整，存在瀏覽器 localStorage；按「重設為預設」回到三個關鍵字檔的內容
 
 ## 計分方式
 
@@ -39,9 +39,9 @@
 | 路徑 | 說明 |
 | :--- | :--- |
 | `GET /` | 搜尋首頁 |
-| `GET /api/keywords` | `{keywords:[{name,weight}]}`，即 keywords.txt 內容 |
-| `GET /api/search?q=筆電&max=10&topK=5` | 使用 keywords.txt 的關鍵字 |
-| `POST /api/search` | body：`{q, max, topK, keywords:[{name,weight}]}`；省略 keywords 則用 keywords.txt |
+| `GET /api/keywords` | `{keywords:[{name,weight}]}`，即三個關鍵字檔合併後的內容 |
+| `GET /api/search?q=筆電&max=10&topK=5` | 使用三個關鍵字檔的關鍵字 |
+| `POST /api/search` | body：`{q, max, topK, keywords:[{name,weight}]}`；省略 keywords 則用三個關鍵字檔 |
 
 回傳：`{query, engine, elapsedMs, keywordCount, topK, results:[{rank, searchRank, name, url, snippet, score, fetched, fetchError, keywords:[{name,count,weight,score}]}]}`
 `max` 1–30；`topK` 省略或 ≤0 時等於 max。
@@ -50,7 +50,9 @@
 ## 結構（對應資料結構說明書）
 
 ```
-keywords.txt                     預設關鍵字與權重（可自行新增）
+keywords.txt                     預設關鍵字與權重：繁體中文（可自行新增）
+keywords_zh_cn.txt               預設關鍵字與權重：簡體中文
+keywords_en.txt                  預設關鍵字與權重：英文
 src/Main.java                    01 命令列程式入口
 src/server/WebServer.java        前後端橋樑：HTTP 路由、JSON
 src/service/SearchService.java   02 主流程：搜尋候選 → 計分 → Top-K
@@ -66,7 +68,7 @@ src/service/RankingService.java  09 Top-K 排名
 src/model/MaxHeap.java           10 最大堆積
 src/model/WebTree.java           網站樹（後序計分、前序輸出）
 src/model/WebNode.java           樹節點
-src/util/KeywordLoader.java      讀取 keywords.txt
+src/util/KeywordLoader.java      讀取關鍵字檔（可合併多個）
 src/util/Config.java             讀環境變數 / secrets.properties
 src/util/Json.java               極簡 JSON 解析與跳脫
 static/index.html                前端：搜尋、關鍵字權重面板、結果與匹配關鍵字

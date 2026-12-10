@@ -31,33 +31,39 @@ import util.KeywordLoader;
 /**
  * 瀏覽器與 Java 搜尋系統之間的橋樑（JDK 內建 HttpServer）。
  *   GET  /              → static/index.html
- *   GET  /api/keywords  → keywords.txt 的預設關鍵字與權重
+ *   GET  /api/keywords  → 三個關鍵字檔（繁中、簡中、英文）合併後的預設關鍵字與權重
  *   GET  /api/search    → 參數 q（必填）、max（預設 10，上限 30）、topK（預設 = max）、topic（0 = 不加主題詞）
  *   POST /api/search    → JSON {q, max, topK, topic, keywords:[{name, weight}]}；keywords 省略時使用預設關鍵字
- *   搜尋前會把 search_terms.txt 的主題詞（如「3C」）加在查詢後面，topic=false 可關閉
+ *   搜尋前會把 search_terms.txt 的主題詞（如「3C」）放在查詢前面，topic=false 可關閉
  */
 public class WebServer {
 
     private static final Path STATIC_DIR = Path.of("static");
     private static final int DEFAULT_MAX = 10;
     private static final int LIMIT_MAX = 30;
-    private static final Path KEYWORD_FILE = Path.of("keywords.txt");
+    /** 預設關鍵字檔：繁中、簡中、英文三個版本，依序合併 */
+    public static final List<Path> KEYWORD_FILES = List.of(
+            Path.of("keywords.txt"), Path.of("keywords_zh_cn.txt"), Path.of("keywords_en.txt"));
     private static final Path SEARCH_TERM_FILE = Path.of("search_terms.txt");
     private static final int MAX_BODY_BYTES = 64 * 1024;
     private static final int MAX_KEYWORDS = 200;
     private static final int MAX_KEYWORD_LENGTH = 50;
 
     private final SearchService searchService;
-    private final Path keywordFile;
+    private final List<Path> keywordFiles;
     private HttpServer server;
 
     public WebServer(SearchService searchService) {
-        this(searchService, KEYWORD_FILE);
+        this(searchService, KEYWORD_FILES);
     }
 
     public WebServer(SearchService searchService, Path keywordFile) {
+        this(searchService, List.of(keywordFile));
+    }
+
+    public WebServer(SearchService searchService, List<Path> keywordFiles) {
         this.searchService = searchService;
-        this.keywordFile = keywordFile;
+        this.keywordFiles = List.copyOf(keywordFiles);
     }
 
     public static void main(String[] args) throws IOException {
@@ -72,9 +78,9 @@ public class WebServer {
         new WebServer(new SearchService(engine)).start(port);
         System.out.println("搜尋來源：" + engine.name());
         try {
-            System.out.println("預設關鍵字：" + KeywordLoader.load(KEYWORD_FILE).size() + " 個（" + KEYWORD_FILE + "）");
+            System.out.println("預設關鍵字：" + KeywordLoader.loadAll(KEYWORD_FILES).size() + " 個（" + KEYWORD_FILES + "）");
         } catch (IOException e) {
-            System.err.println("警告：無法讀取 " + KEYWORD_FILE + "，搜尋時需由前端提供關鍵字");
+            System.err.println("警告：無法讀取 " + KEYWORD_FILES + "，搜尋時需由前端提供關鍵字");
         }
         System.out.println("伺服器已啟動：http://localhost:" + port + "/");
     }
@@ -134,7 +140,7 @@ public class WebServer {
             try {
                 keys = defaultKeywords();
             } catch (IOException e) {
-                sendError(ex, 500, "無法讀取 " + keywordFile + "：" + e.getMessage());
+                sendError(ex, 500, "無法讀取關鍵字檔 " + keywordFiles + "：" + e.getMessage());
                 return;
             }
             StringBuilder json = new StringBuilder("{\"keywords\":[");
@@ -184,7 +190,7 @@ public class WebServer {
                 try {
                     keys = defaultKeywords();
                 } catch (IOException e) {
-                    sendError(ex, 500, "無法讀取 " + keywordFile + "：" + e.getMessage());
+                    sendError(ex, 500, "無法讀取關鍵字檔 " + keywordFiles + "：" + e.getMessage());
                     return;
                 }
             }
@@ -228,9 +234,9 @@ public class WebServer {
         }
     }
 
-    /** 每次都重新讀檔，修改 keywords.txt 後不用重啟伺服器 */
+    /** 每次都重新讀檔，修改三個關鍵字檔後不用重啟伺服器 */
     private List<Keyword> defaultKeywords() throws IOException {
-        return KeywordLoader.load(keywordFile);
+        return KeywordLoader.loadAll(keywordFiles);
     }
 
     /** 主題詞檔不存在或讀取失敗時視為沒有主題詞 */

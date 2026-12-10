@@ -1,7 +1,10 @@
 package model;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import service.WordCounter;
 import util.Json;
 
@@ -10,6 +13,15 @@ import util.Json;
  * 一個實際網頁：保存網址與名稱，用 WordCounter 分析內容，再用 KeywordList 算出自身分數。
  */
 public class WebPage {
+
+    /**
+     * 使用者搜尋字詞的計分次數上限：最多為「預設關鍵字（正權重）出現總次數」的 5 倍（5 : 1）。
+     * 超過的部分不再加權；網頁完全沒有預設關鍵字時，使用者搜尋字詞不加分。
+     */
+    public static final int QUERY_TO_DEFAULT_RATIO = 5;
+
+    /** 標題加權倍數：關鍵字在標題每出現 1 次，另外加「權重 × TITLE_MULTIPLIER」分（內文照常計分） */
+    public static final double TITLE_MULTIPLIER = 3;
 
     private final String url;
     private final String name;
@@ -21,6 +33,9 @@ public class WebPage {
     private int searchRank;     // 在原搜尋引擎中的名次（1 起算），同分時用來決定先後
     private String fetchError;  // 抓取失敗原因；null 表示成功或尚未抓取
     private boolean matchesQuery; // 是否提到使用者的搜尋字詞（只用於前端標示，不影響排序）
+    private Map<String, Integer> foundCounts = new HashMap<>(); // 被 5 : 1 上限截掉的搜尋字詞：實際出現次數
+    private Map<String, Integer> titleCounts = new HashMap<>(); // 各關鍵字在標題出現的次數
+    private double titleScore;  // 標題加權的分數
 
     public WebPage(String url, String name, String snippet) {
         this(url, name, snippet, new WordCounter(url));
@@ -38,6 +53,14 @@ public class WebPage {
      * 網頁抓不到時，退而以搜尋結果的標題 + 摘要計分，避免整頁變 0 分。
      */
     public void calculateScore(List<Keyword> keys) {
+        calculateScore(keys, List.of());
+    }
+
+    /**
+     * 同上，但 queryTerms（使用者輸入的搜尋字詞）的計分次數受 5 : 1 上限限制：
+     * 全部搜尋字詞合計最多計 QUERY_TO_DEFAULT_RATIO × 預設關鍵字出現總次數，依搜尋字詞順序分配，超過的不加權。
+     */
+    public void calculateScore(List<Keyword> keys, List<String> queryTerms) {
         if (!counter.isLoaded()) {
             try {
                 counter.load();
@@ -51,15 +74,53 @@ public class WebPage {
         }
 
         String fallbackText = counter.isLoaded() ? null : WordCounter.toPlainText(name + " " + snippet);
-        KeywordList list = new KeywordList();
-        for (Keyword k : keys) {
-            int c = fallbackText == null ? counter.count(k.getName()) : WordCounter.countIn(fallbackText, k.getName());
-            if (c > 0) {
-                list.add(new Keyword(k.getName(), c, k.getWeight()));
+        java.util.Set<String> queryNames = new java.util.HashSet<>();
+        for (String t : queryTerms) queryNames.add(t.toLowerCase(Locale.ROOT));
+
+        // 先數每個關鍵字的出現次數，並算出預設關鍵字（正權重）的總次數
+        int[] counts = new int[keys.size()];
+        int defaultTotal = 0;
+        for (int i = 0; i < keys.size(); i++) {
+            Keyword k = keys.get(i);
+            counts[i] = fallbackText == null ? counter.count(k.getName()) : WordCounter.countIn(fallbackText, k.getName());
+            if (!queryNames.contains(k.getName().toLowerCase(Locale.ROOT)) && k.getWeight() > 0) {
+                defaultTotal += counts[i];
             }
         }
+
+        // 使用者搜尋字詞最多計 5 × 預設關鍵字次數，超過的部分不加權
+        long budget = (long) QUERY_TO_DEFAULT_RATIO * defaultTotal;
+        KeywordList list = new KeywordList();
+        Map<String, Integer> found = new HashMap<>();
+        Map<String, Integer> inTitle = new HashMap<>();
+        String titleText = WordCounter.toPlainText(name == null ? "" : name);
+        double tScore = 0;
+        for (int i = 0; i < keys.size(); i++) {
+            Keyword k = keys.get(i);
+            int c = counts[i];
+
+            // 標題：另外加權（不受 5 : 1 上限影響）
+            int tc = WordCounter.countIn(titleText, k.getName());
+            if (tc > 0) {
+                inTitle.put(k.getName(), tc);
+                tScore += tc * k.getWeight() * TITLE_MULTIPLIER;
+                if (c <= 0) list.add(new Keyword(k.getName(), 0, k.getWeight())); // 只出現在標題，也列出來
+            }
+
+            if (c <= 0) continue;
+            int used = c;
+            if (queryNames.contains(k.getName().toLowerCase(Locale.ROOT))) {
+                used = (int) Math.min(c, budget);
+                budget -= used;
+                if (used < c) found.put(k.getName(), c);
+            }
+            list.add(new Keyword(k.getName(), used, k.getWeight()));
+        }
         keywords = list;
-        score = list.outputScore();
+        foundCounts = found;
+        titleCounts = inTitle;
+        titleScore = tScore;
+        score = list.outputScore() + tScore;
     }
 
     /** 計分後呼叫：網頁內容（或抓不到時的標題 + 摘要）是否出現任何一個搜尋字詞 */
@@ -77,6 +138,8 @@ public class WebPage {
 
     public boolean matchesQuery() { return matchesQuery; }
     public double getScore() { return score; }
+    public double getTitleScore() { return titleScore; }
+    public int getTitleCount(String keyword) { return titleCounts.getOrDefault(keyword, 0); }
     public String getHtml() { return counter.getHtml(); }
     public KeywordList getKeywords() { return keywords; }
 
@@ -97,6 +160,7 @@ public class WebPage {
                 .append(",\"url\":").append(Json.quote(url))
                 .append(",\"snippet\":").append(Json.quote(snippet))
                 .append(",\"score\":").append(Json.number(score))
+                .append(",\"titleScore\":").append(Json.number(titleScore))
                 .append(",\"matchesQuery\":").append(matchesQuery)
                 .append(",\"fetched\":").append(isFetched())
                 .append(",\"fetchError\":").append(Json.quote(fetchError))
@@ -107,8 +171,11 @@ public class WebPage {
             if (i > 0) sb.append(',');
             sb.append("{\"name\":").append(Json.quote(k.getName()))
                     .append(",\"count\":").append(k.getCount())
+                    .append(",\"found\":").append(foundCounts.getOrDefault(k.getName(), k.getCount()))
+                    .append(",\"titleCount\":").append(titleCounts.getOrDefault(k.getName(), 0))
                     .append(",\"weight\":").append(Json.number(k.getWeight()))
-                    .append(",\"score\":").append(Json.number(k.getScore()))
+                    .append(",\"score\":").append(Json.number(
+                            k.getScore() + titleCounts.getOrDefault(k.getName(), 0) * k.getWeight() * TITLE_MULTIPLIER))
                     .append('}');
         }
         return sb.append("]}").toString();

@@ -37,16 +37,17 @@ public class SearchService {
     }
 
     /**
-     * 把主題詞（例如「3C」）加在查詢後面；查詢已包含的詞（不分大小寫）不重複加。
-     * 例：withTopicTerms("川普", ["3C"]) → "川普 3C"
+     * 把主題詞（例如「3C」）放在查詢前面；查詢已包含的詞（不分大小寫）不重複加。
+     * 例：withTopicTerms("川普", ["3C"]) → "3C 川普"
      */
     public static String withTopicTerms(String query, List<String> terms) {
-        StringBuilder sb = new StringBuilder(query.trim());
+        // 主題詞放前面，使用者輸入放後面
+        StringBuilder sb = new StringBuilder();
         String lower = query.toLowerCase(Locale.ROOT);
         for (String t : terms) {
-            if (!lower.contains(t.toLowerCase(Locale.ROOT))) sb.append(' ').append(t);
+            if (!lower.contains(t.toLowerCase(Locale.ROOT))) sb.append(t).append(' ');
         }
-        return sb.toString();
+        return sb.append(query.trim()).toString();
     }
 
     /** 使用者查詢依空白切成搜尋字詞，例如 "川普 關稅" → [川普, 關稅]（不分大小寫去重） */
@@ -94,7 +95,7 @@ public class SearchService {
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
             for (WebPage page : pages) {
                 pool.submit(() -> {
-                    page.calculateScore(allKeys);
+                    page.calculateScore(allKeys, terms);
                     page.markQueryMatch(terms);
                 });
             }

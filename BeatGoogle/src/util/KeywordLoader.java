@@ -12,7 +12,7 @@ import java.util.Set;
 import model.Keyword;
 
 /**
- * 讀取關鍵字設定檔（預設為專案根目錄的 keywords.txt）。
+ * 讀取關鍵字設定檔（預設為專案根目錄的 keywords.txt、keywords_zh_cn.txt、keywords_en.txt）。
  *
  * 格式：每行「關鍵字, 權重」；# 開頭為註解；空白行忽略。
  * 格式錯誤的行會印出警告並略過；重複的關鍵字（不分大小寫）只採用第一次的設定。
@@ -58,6 +58,27 @@ public final class KeywordLoader {
             }
             keys.add(new Keyword(name, weight));
         }
+        return keys;
+    }
+
+    /**
+     * 依序讀取多個關鍵字檔並合併（例如繁中、簡中、英文三個版本）。
+     * 不存在的檔案會略過；全部都不存在時丟出 NoSuchFileException。
+     * 不同檔案間重複的關鍵字（不分大小寫）只採用最先讀到的設定。
+     */
+    public static List<Keyword> loadAll(List<Path> files) throws IOException {
+        List<Keyword> keys = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        boolean any = false;
+        for (Path file : files) {
+            if (!Files.exists(file)) continue;
+            any = true;
+            for (Keyword k : load(file)) {
+                if (seen.add(k.getName().toLowerCase(Locale.ROOT))) keys.add(k);
+                else System.err.println("[keywords] " + file + " 的「" + k.getName() + "」與前面的檔案重複，已略過");
+            }
+        }
+        if (!any) throw new java.nio.file.NoSuchFileException(files.toString());
         return keys;
     }
 

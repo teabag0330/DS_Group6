@@ -21,6 +21,8 @@ public class SelfTest {
         testMaxHeapAndRanking();
         testWebTree();
         testKeywordLoader();
+        testQueryRatioCap();
+        testTitleWeight();
         testTopicTerms();
         testQueryMatchFirst();
         System.out.println("\n全部通過（" + passed + " 項檢查）");
@@ -126,10 +128,55 @@ public class SelfTest {
         check(keys.get(2).getWeight() == -3, "負權重");
         check(keys.get(0).getWeight() == 3, "重複只取第一次");
         check(keys.get(3).getName().equals("散熱"), "全形逗號");
+
+        // 多個關鍵字檔合併：跨檔重複只取第一次，不存在的檔案略過
+        try {
+            java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("kw");
+            java.nio.file.Path a = dir.resolve("a.txt"), b = dir.resolve("b.txt");
+            java.nio.file.Files.writeString(a, "續航, 3\nRAM, 2\n");
+            java.nio.file.Files.writeString(b, "续航, 3\nram, 9\nbattery, 2\n");
+            List<Keyword> all = KeywordLoader.loadAll(List.of(a, dir.resolve("沒有.txt"), b));
+            check(all.size() == 4, "三檔合併筆數：" + all.size());
+            check(all.get(1).getName().equals("RAM") && all.get(1).getWeight() == 2, "跨檔重複只取第一次");
+        } catch (java.io.IOException e) {
+            throw new AssertionError("失敗：loadAll " + e);
+        }
+    }
+
+    private static WordCounter page(String text) {
+        return new WordCounter("https://u", "<html><body><p>" + text + "</p></body></html>");
+    }
+
+    static void testQueryRatioCap() {
+        // 預設關鍵字「散熱」出現 2 次 → 搜尋字詞最多計 2 × 5 = 10 次
+        WebPage p = new WebPage("u", "n", "", page("散熱 散熱 " + "海溝 ".repeat(30)));
+        p.calculateScore(List.of(new Keyword("散熱", 3), new Keyword("海溝", 2)), List.of("海溝"));
+        Keyword q = p.getKeywords().toList().stream().filter(k -> k.getName().equals("海溝")).findFirst().orElseThrow();
+        check(q.getCount() == 10 && p.getScore() == 2 * 3 + 10 * 2, "搜尋字詞超過 5:1 只計 10 次：" + q.getCount() + "，分數 " + p.getScore());
+        check(p.toJson(1).contains("\"found\":30"), "JSON 帶出實際出現次數");
+
+        // 沒有預設關鍵字 → 搜尋字詞不加分
+        WebPage none = new WebPage("u", "n", "", page("海溝 海溝"));
+        none.calculateScore(List.of(new Keyword("散熱", 3), new Keyword("海溝", 2)), List.of("海溝"));
+        check(none.getScore() == 0, "沒有預設關鍵字時搜尋字詞不加分：" + none.getScore());
+
+        // 未超過上限照常計分
+        WebPage ok = new WebPage("u", "n", "", page("散熱 海溝 海溝"));
+        ok.calculateScore(List.of(new Keyword("散熱", 3), new Keyword("海溝", 2)), List.of("海溝"));
+        check(ok.getScore() == 3 + 4, "未超過上限照常計分：" + ok.getScore());
+    }
+
+    static void testTitleWeight() {
+        // 內文「散熱」1 次；標題「散熱」1 次、「續航」1 次（內文沒有）
+        WebPage p = new WebPage("u", "筆電散熱與續航", "", page("散熱"));
+        p.calculateScore(List.of(new Keyword("散熱", 3), new Keyword("續航", 2)));
+        double m = WebPage.TITLE_MULTIPLIER;
+        check(p.getScore() == 3 + (3 + 2) * m, "標題另外加權：" + p.getScore());
+        check(p.getTitleCount("續航") == 1 && p.toJson(1).contains("\"titleCount\":1"), "只在標題的關鍵字也列出");
     }
 
     static void testTopicTerms() {
-        check(service.SearchService.withTopicTerms("川普", List.of("3C")).equals("川普 3C"), "主題詞放後面");
+        check(service.SearchService.withTopicTerms("川普", List.of("3C")).equals("3C 川普"), "主題詞放前面");
         check(service.SearchService.withTopicTerms("3c 筆電", List.of("3C")).equals("3c 筆電"), "已包含不重複加");
         check(service.SearchService.withTopicTerms(" 手機 ", List.of()).equals("手機"), "沒有主題詞");
     }

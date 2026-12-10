@@ -12,7 +12,7 @@ import util.KeywordLoader;
 
 /**
  * 01 Main ｜ 程式入口（命令列版）
- * 讀取搜尋條件與 keywords.txt，建立 SearchService，呼叫 search() 並在終端機顯示結果。
+ * 讀取搜尋條件與三個關鍵字檔（keywords.txt、keywords_zh_cn.txt、keywords_en.txt），建立 SearchService，呼叫 search() 並在終端機顯示結果。
  *
  * 用法：java -cp out Main "搜尋字詞" [max=10] [topK=max]
  * （網頁版請用 ./run.sh 啟動 server.WebServer）
@@ -40,7 +40,7 @@ public class Main {
             return;
         }
 
-        List<Keyword> keys = KeywordLoader.load(Path.of("keywords.txt"));
+        List<Keyword> keys = KeywordLoader.loadAll(server.WebServer.KEYWORD_FILES);
         Path termFile = Path.of("search_terms.txt");
         List<String> topic = Files.exists(termFile) ? KeywordLoader.loadTerms(termFile) : List.of();
         SearchService searchService = new SearchService(engine);
