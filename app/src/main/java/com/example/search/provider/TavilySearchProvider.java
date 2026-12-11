@@ -16,7 +16,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Tavily Search API provider (aligned with For_HW8 URL and title deduplication).
+ * Tavily Search API provider preserving original searchRank and published_date.
  */
 @Component
 @Order(1)
@@ -86,6 +86,7 @@ public class TavilySearchProvider implements SearchProvider {
                     String title = asString(item.get("title")).trim();
                     String url = asString(item.get("url")).trim();
                     String content = asString(item.get("content"));
+                    String publishedDate = asString(item.get("published_date")).trim();
                     if (title.isEmpty() || url.isEmpty()) {
                         continue;
                     }
@@ -96,7 +97,13 @@ public class TavilySearchProvider implements SearchProvider {
                     }
                     seenUrls.add(urlKey);
                     seenTitles.add(titleKey);
-                    results.add(new SearchCandidate(title, url, content));
+                    results.add(new SearchCandidate(
+                            title,
+                            url,
+                            content,
+                            results.size() + 1,
+                            publishedDate.isEmpty() ? null : publishedDate
+                    ));
                 }
             }
         }

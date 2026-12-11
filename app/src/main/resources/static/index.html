@@ -12,14 +12,14 @@
             color: #333333;
         }
         .container {
-            max-width: 820px;
+            max-width: 960px;
             margin: 0 auto;
             padding: 32px 16px;
         }
         h1 {
             text-align: center;
             font-size: 36px;
-            margin: 24px 0 20px;
+            margin: 20px 0 18px;
             color: #007BFF;
         }
         h1 span { color: #333333; }
@@ -50,8 +50,90 @@
         button:disabled { background-color: #8fbfff; cursor: wait; }
         #status {
             margin: 16px 4px 10px;
-            color: #666666;
+            color: #555555;
             font-size: 14px;
+        }
+        .debug-drawer {
+            background: #ffffff;
+            border: 1px solid #dbe4f0;
+            border-left: 4px solid #007BFF;
+            border-radius: 8px;
+            padding: 10px 14px;
+            margin-bottom: 14px;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+            font-size: 13px;
+            display: none;
+        }
+        .debug-drawer summary {
+            cursor: pointer;
+            font-weight: 600;
+            color: #0f172a;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            list-style: none;
+        }
+        .debug-drawer summary::-webkit-details-marker { display: none; }
+        .debug-stages {
+            margin-top: 12px;
+            display: grid;
+            gap: 10px;
+        }
+        .stage-card {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            padding: 10px 12px;
+        }
+        .stage-title {
+            font-weight: 600;
+            color: #1e293b;
+            margin-bottom: 6px;
+            display: flex;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .debug-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            align-items: center;
+            margin-bottom: 6px;
+        }
+        .debug-row:last-child { margin-bottom: 0; }
+        .pill {
+            background: #eef2f7;
+            color: #334155;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 12px;
+        }
+        .pill.ok { background: #e6f4ea; color: #137333; }
+        .pill.warn { background: #fef7e0; color: #b06000; }
+        .pill.non3c { background: #fce8e6; color: #c5221f; }
+        .debug-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12px;
+            margin-top: 6px;
+        }
+        .debug-table th, .debug-table td {
+            text-align: left;
+            padding: 4px 6px;
+            border-bottom: 1px solid #e2e8f0;
+            vertical-align: top;
+        }
+        .debug-table th { color: #475569; font-weight: 600; }
+        .raw-json {
+            background: #0f172a;
+            color: #e2e8f0;
+            padding: 10px;
+            border-radius: 6px;
+            overflow-x: auto;
+            font-size: 11px;
+            max-height: 280px;
         }
         .derived {
             display: flex;
@@ -88,6 +170,13 @@
             padding: 2px 8px;
             border-radius: 6px;
         }
+        .rank-delta {
+            font-size: 12px;
+            color: #555555;
+            background: #f1f3f5;
+            padding: 2px 6px;
+            border-radius: 4px;
+        }
         .result a.title {
             font-size: 18px;
             color: #1a0dab;
@@ -106,6 +195,18 @@
             color: #555555;
             line-height: 1.5;
             margin-bottom: 8px;
+        }
+        .breakdown {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            padding: 6px 10px;
+            margin-bottom: 8px;
+            font-size: 12px;
+            color: #475569;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
         }
         .tags {
             display: flex;
@@ -127,9 +228,26 @@
             border-radius: 4px;
         }
         .subpages {
-            margin-top: 8px;
+            margin-top: 10px;
             font-size: 12px;
-            color: #666666;
+            color: #475569;
+        }
+        .subpages details summary {
+            cursor: pointer;
+            color: #0056b3;
+            font-weight: 500;
+        }
+        .subpage-list {
+            margin: 6px 0 0;
+            padding-left: 0;
+            list-style: none;
+        }
+        .subpage-item {
+            padding: 4px 8px;
+            border-left: 2px solid #cbd5e1;
+            margin-top: 4px;
+            background: #f8fafc;
+            border-radius: 0 4px 4px 0;
         }
         .message {
             text-align: center;
@@ -146,11 +264,12 @@
     <h1>Group6 <span>3C Search</span></h1>
 
     <form id="searchForm">
-        <input type="text" id="query" placeholder="輸入 3C 產品關鍵字，例如：筆電 散熱" autocomplete="off" autofocus>
+        <input type="text" id="query" placeholder="輸入 3C 產品關鍵字，例如：筆電 散熱（或測試非 3C：馬里亞納海溝）" autocomplete="off" autofocus>
         <button type="submit" id="searchBtn">搜尋</button>
     </form>
 
     <p id="status"></p>
+    <details id="debugDrawer" class="debug-drawer"></details>
     <div id="derived" class="derived"></div>
     <div id="results"></div>
 </div>
@@ -160,6 +279,7 @@
     const input = document.getElementById('query');
     const btn = document.getElementById('searchBtn');
     const statusEl = document.getElementById('status');
+    const debugDrawerEl = document.getElementById('debugDrawer');
     const derivedEl = document.getElementById('derived');
     const resultsEl = document.getElementById('results');
 
@@ -176,16 +296,27 @@
         resultsEl.appendChild(div);
     }
 
+    function makePill(text, cls) {
+        const span = document.createElement('span');
+        span.className = 'pill' + (cls ? ' ' + cls : '');
+        span.textContent = text;
+        return span;
+    }
+
     function doSearch(q) {
         if (!q) {
             statusEl.textContent = '';
+            debugDrawerEl.style.display = 'none';
+            debugDrawerEl.innerHTML = '';
             derivedEl.innerHTML = '';
             showMessage('請輸入搜尋字詞。', false);
             return;
         }
         input.value = q;
         btn.disabled = true;
-        statusEl.textContent = '搜尋與計算網站分數中…';
+        statusEl.textContent = 'Phase 1 AI 前處理 → 搜尋引擎檢索 → 三層 WebTree 爬取與綜合評分中…';
+        debugDrawerEl.style.display = 'none';
+        debugDrawerEl.innerHTML = '';
         derivedEl.innerHTML = '';
         resultsEl.innerHTML = '';
         history.replaceState(null, '', '?q=' + encodeURIComponent(q));
@@ -199,7 +330,9 @@
                     return;
                 }
                 const results = data.results || [];
-                statusEl.textContent = '「' + q + '」共找到 ' + results.length + ' 筆結果（來源：' + data.provider + '）';
+                const totalMs = data.debugTrace ? '｜總耗時 ' + data.debugTrace.totalElapsedMs + ' ms' : '';
+                statusEl.textContent = '「' + q + '」共找到 ' + results.length + ' 筆結果（來源：' + data.provider + totalMs + '）';
+                renderDebugDrawer(data);
                 renderDerived(q, data.derivedKeywords || []);
                 if (results.length === 0) {
                     showMessage('沒有找到與「' + q + '」相關的結果。', false);
@@ -212,6 +345,204 @@
                 showMessage('搜尋失敗，請稍後再試。', true);
             })
             .finally(() => { btn.disabled = false; });
+    }
+
+    function renderDebugDrawer(data) {
+        debugDrawerEl.innerHTML = '';
+        const ai = data.aiPreprocess;
+        const trace = data.debugTrace;
+        if (!ai && !trace) {
+            debugDrawerEl.style.display = 'none';
+            return;
+        }
+        debugDrawerEl.style.display = 'block';
+
+        const summary = document.createElement('summary');
+        const title = document.createElement('span');
+        title.textContent = '▶ 展開本次搜尋各階段 Debug 資訊（Phase 1～4）';
+        summary.appendChild(title);
+        if (ai) {
+            summary.appendChild(makePill(ai.detectedLanguage, ''));
+            summary.appendChild(makePill('AI: ' + ai.status, ai.status === 'AI_OK' ? 'ok' : 'warn'));
+            summary.appendChild(makePill(ai.overallIs3c ? '3C 相關' : '非 3C（已補主題詞）', ai.overallIs3c ? 'ok' : 'non3c'));
+        }
+        if (trace) {
+            summary.appendChild(makePill('總耗時 ' + trace.totalElapsedMs + ' ms', ''));
+        }
+        debugDrawerEl.appendChild(summary);
+
+        const stages = document.createElement('div');
+        stages.className = 'debug-stages';
+
+        // Phase 1 Card
+        if (ai) {
+            const p1 = document.createElement('div');
+            p1.className = 'stage-card';
+            const h1 = document.createElement('div');
+            h1.className = 'stage-title';
+            h1.textContent = 'Phase 1｜語言偵測、Gemini Flash 切詞與 LCS 驗證（' + ai.elapsedMs + ' ms）';
+
+            const r1 = document.createElement('div');
+            r1.className = 'debug-row';
+            r1.append(
+                makePill('語言：' + ai.detectedLanguage, ''),
+                makePill('模型：' + (ai.model || '-'), ''),
+                makePill('狀態：' + ai.status, ai.status === 'AI_OK' ? 'ok' : 'warn'),
+                makePill('LCS：' + Number(ai.lcsScore).toFixed(3), ai.lcsScore >= 0.666 ? 'ok' : 'warn'),
+                makePill('重試：' + ai.retryCount + ' 次', ''),
+                makePill(ai.overallIs3c ? 'overall_is_3c=true' : 'overall_is_3c=false', ai.overallIs3c ? 'ok' : 'non3c')
+            );
+            if (ai.errorDetail) {
+                r1.appendChild(makePill('原因：' + ai.errorDetail, 'non3c'));
+            }
+
+            const r2 = document.createElement('div');
+            r2.className = 'debug-row';
+            const lbl = document.createElement('span');
+            lbl.textContent = '切詞判定：';
+            r2.appendChild(lbl);
+            for (const t of (ai.terms || [])) {
+                r2.appendChild(makePill(t.text + ' (' + (t.is3c ? '3C' : '非3C') + ')', t.is3c ? 'ok' : 'non3c'));
+            }
+
+            const r3 = document.createElement('div');
+            r3.className = 'debug-row';
+            r3.textContent = '原始輸入「' + ai.rawQuery + '」→ 實際查詢「' + ai.effectiveQuery + '」' +
+                (ai.addedImplicitTopic ? '（已隱性補充主題詞：' + ai.implicitTopicTerm + '）' : '');
+
+            p1.append(h1, r1, r2, r3);
+            stages.appendChild(p1);
+        }
+
+        // Phase 2 Card
+        if (trace) {
+            const p2 = document.createElement('div');
+            p2.className = 'stage-card';
+            const h2 = document.createElement('div');
+            h2.className = 'stage-title';
+            h2.textContent = 'Phase 2｜搜尋引擎檢索與漸進降級（來源：' + data.provider + '｜耗時 ' + trace.searchElapsedMs + ' ms｜取回 ' + trace.candidateCount + ' 筆）';
+            p2.appendChild(h2);
+
+            if ((trace.degradationSteps || []).length > 0) {
+                const dTable = document.createElement('table');
+                dTable.className = 'debug-table';
+                dTable.innerHTML = '<thead><tr><th>降級階梯</th><th>送出查詢</th><th>取回</th><th>新增站點</th><th>累計3C命中</th><th>停止</th></tr></thead>';
+                const dBody = document.createElement('tbody');
+                for (const s of trace.degradationSteps) {
+                    const tr = document.createElement('tr');
+                    for (const v of [s.tier, s.querySent, s.fetchedCount, s.newSitesScored, s.cumulative3cHits, s.stoppedHere ? '是' : '繼續降級']) {
+                        const td = document.createElement('td');
+                        td.textContent = v;
+                        tr.appendChild(td);
+                    }
+                    dBody.appendChild(tr);
+                }
+                dTable.appendChild(dBody);
+                p2.appendChild(dTable);
+            }
+
+            if ((trace.rawCandidates || []).length > 0) {
+                const table = document.createElement('table');
+                table.className = 'debug-table';
+                const thead = document.createElement('thead');
+                thead.innerHTML = '<tr><th>原名次</th><th>階梯</th><th>標題</th><th>網址</th></tr>';
+                table.appendChild(thead);
+                const tbody = document.createElement('tbody');
+                for (const c of trace.rawCandidates) {
+                    const tr = document.createElement('tr');
+                    const td1 = document.createElement('td'); td1.textContent = '#' + c.searchRank;
+                    const td2 = document.createElement('td'); td2.textContent = c.sourceTier || '-';
+                    const td3 = document.createElement('td'); td3.textContent = c.title;
+                    const td4 = document.createElement('td'); td4.textContent = c.url;
+                    tr.append(td1, td2, td3, td4);
+                    tbody.appendChild(tr);
+                }
+                table.appendChild(tbody);
+                p2.appendChild(table);
+            }
+            stages.appendChild(p2);
+
+            // Phase 3 Card
+            const cfg = trace.scoringConfig;
+            const p3 = document.createElement('div');
+            p3.className = 'stage-card';
+            const h3 = document.createElement('div');
+            h3.className = 'stage-title';
+            h3.textContent = 'Phase 3｜三層 WebTree 爬取與 KeywordList 計分（耗時 ' + trace.scoringElapsedMs + ' ms｜載入關鍵字 ' + trace.keywordCatalogCount + ' 個）';
+            const r3a = document.createElement('div');
+            r3a.className = 'debug-row';
+            if (cfg) {
+                r3a.append(
+                    makePill('深度上限=' + cfg.subpageMaxDepth + ' 層', ''),
+                    makePill('扇出=' + (cfg.subpageFanOut || []).join(','), ''),
+                    makePill('單站上限=' + cfg.maxPagesPerSite + ' 頁', ''),
+                    makePill('深度衰減 λ=' + cfg.depthDecay, ''),
+                    makePill('單詞上限=' + cfg.countCap, ''),
+                    makePill('標題上限=' + cfg.titleCountCap + ' (×' + cfg.titleMultiplier + ')', ''),
+                    makePill('5:1 比例=' + cfg.queryToDefaultRatio, ''),
+                    makePill('單詞分數上限=' + cfg.maxKeywordScore, ''),
+                    makePill('Input總分上限=' + cfg.maxInputScore, '')
+                );
+            }
+            const r3b = document.createElement('div');
+            r3b.className = 'debug-row';
+            r3b.textContent = '計分查詢詞：' + ((trace.queryTermsUsed || []).join('、') || '-');
+            p3.append(h3, r3a, r3b);
+            stages.appendChild(p3);
+
+            // Phase 4 Card
+            const p4 = document.createElement('div');
+            p4.className = 'stage-card';
+            const h4 = document.createElement('div');
+            h4.className = 'stage-title';
+            h4.textContent = 'Phase 4｜MaxHeap 排名與衍生推薦詞（耗時 ' + trace.rankingElapsedMs + ' ms）';
+            p4.appendChild(h4);
+
+            const results = data.results || [];
+            if (results.length > 0) {
+                const table = document.createElement('table');
+                table.className = 'debug-table';
+                const thead = document.createElement('thead');
+                thead.innerHTML = '<tr><th>新名次</th><th>原名次</th><th>來源階梯</th><th>預設3C分</th><th>WebTree總分</th><th>上限觸發</th></tr>';
+                table.appendChild(thead);
+                const tbody = document.createElement('tbody');
+                for (const r of results) {
+                    const bd = r.scoreBreakdown;
+                    const tr = document.createElement('tr');
+                    const cells = [
+                        '#' + r.rank,
+                        '#' + (r.searchRank || '-'),
+                        bd ? (bd.sourceTier || '-') : '-',
+                        bd ? Number(bd.default3cScore).toFixed(2) : '-',
+                        Number(r.score).toFixed(2),
+                        bd ? [bd.queryCapTriggered ? '5:1' : '', bd.scoreCapTriggered ? '分數上限' : ''].filter(Boolean).join(', ') || '-' : '-'
+                    ];
+                    for (const val of cells) {
+                        const td = document.createElement('td');
+                        td.textContent = val;
+                        tr.appendChild(td);
+                    }
+                    tbody.appendChild(tr);
+                }
+                table.appendChild(tbody);
+                p4.appendChild(table);
+            }
+            stages.appendChild(p4);
+        }
+
+        // Raw JSON inspection
+        const rawDetails = document.createElement('details');
+        const rawSummary = document.createElement('summary');
+        rawSummary.textContent = '查看原始 /api/search JSON 回傳內容';
+        rawSummary.style.fontSize = '12px';
+        rawSummary.style.color = '#0056b3';
+        const pre = document.createElement('pre');
+        pre.className = 'raw-json';
+        pre.textContent = JSON.stringify(data, null, 2);
+        rawDetails.append(rawSummary, pre);
+        stages.appendChild(rawDetails);
+
+        debugDrawerEl.appendChild(stages);
     }
 
     function renderDerived(baseQuery, keywords) {
@@ -237,7 +568,11 @@
 
             const badge = document.createElement('span');
             badge.className = 'score-badge';
-            badge.textContent = '#' + r.rank + '｜' + Number(r.score).toFixed(1) + ' 分';
+            badge.textContent = '#' + r.rank + '｜綜合 ' + Number(r.score).toFixed(2) + ' 分';
+
+            const delta = document.createElement('span');
+            delta.className = 'rank-delta';
+            delta.textContent = '原排名 #' + (r.searchRank || '-') + (r.fetched ? '｜抓頁成功' : '｜降級摘要' + (r.fetchError ? '：' + r.fetchError : ''));
 
             const a = document.createElement('a');
             a.className = 'title';
@@ -246,7 +581,7 @@
             a.rel = 'noopener noreferrer';
             a.textContent = r.title;
 
-            header.append(badge, a);
+            header.append(badge, delta, a);
 
             const url = document.createElement('div');
             url.className = 'url';
@@ -256,22 +591,60 @@
             snippet.className = 'snippet';
             snippet.textContent = r.snippet || '';
 
+            item.append(header, url, snippet);
+
+            if (r.scoreBreakdown) {
+                const bd = r.scoreBreakdown;
+                const breakdown = document.createElement('div');
+                breakdown.className = 'breakdown';
+                const parts = [
+                    'WebTree總分 ' + Number(bd.treeScore).toFixed(2) + '（主頁 ' + Number(r.pageScore).toFixed(1) + '／標題加成 ' + Number(r.titleScore).toFixed(1) + '）',
+                    '預設3C關鍵字分 ' + Number(bd.default3cScore).toFixed(1),
+                    '來源階梯 ' + (bd.sourceTier || '-')
+                ];
+                if (bd.queryCapTriggered) parts.push('已觸發 5:1 上限');
+                if (bd.scoreCapTriggered) parts.push('已觸發單詞/Input上限');
+                for (const p of parts) {
+                    const span = document.createElement('span');
+                    span.textContent = p;
+                    breakdown.appendChild(span);
+                }
+                item.appendChild(breakdown);
+            }
+
             const tags = document.createElement('div');
             tags.className = 'tags';
-            for (const kw of (r.keywords || []).slice(0, 8)) {
+            for (const kw of (r.keywords || []).slice(0, 10)) {
                 const tag = document.createElement('span');
                 tag.className = kw.weight >= 0 ? 'tag-pos' : 'tag-neg';
                 const sign = kw.weight > 0 ? '+' : '';
-                tag.textContent = kw.name + ' ×' + kw.count + ' (' + sign + kw.weight + ')';
+                const titleInfo = kw.titleCount > 0 ? ', 標題×' + kw.titleCount : '';
+                tag.textContent = kw.name + ' ×' + kw.effectiveCount + titleInfo + ' (' + sign + kw.weight + ')';
                 tags.appendChild(tag);
             }
-
-            item.append(header, url, snippet, tags);
+            item.appendChild(tags);
 
             if (r.subpageCount > 0) {
                 const sub = document.createElement('div');
                 sub.className = 'subpages';
-                sub.textContent = '包含 ' + r.subpageCount + ' 個同網域子網頁（主頁 ' + Number(r.pageScore).toFixed(1) + ' 分）';
+                const details = document.createElement('details');
+                const summary = document.createElement('summary');
+                summary.textContent = '展開 ' + r.subpageCount + ' 個同網域子網頁（最多 3 層，含深度衰減）';
+                details.appendChild(summary);
+
+                const ul = document.createElement('ul');
+                ul.className = 'subpage-list';
+                for (const sp of (r.subpages || [])) {
+                    const li = document.createElement('li');
+                    li.className = 'subpage-item';
+                    li.style.marginLeft = ((sp.depth - 1) * 18) + 'px';
+                    li.textContent = '[L' + sp.depth + '] ' + sp.title +
+                        '｜原始 ' + Number(sp.score).toFixed(1) + ' → 衰減後 ' + Number(sp.decayedScore).toFixed(2) +
+                        '｜' + sp.url + (sp.fetched ? '' : '（降級：' + (sp.fetchError || '失敗') + '）');
+                    ul.appendChild(li);
+                }
+                details.appendChild(ul);
+                sub.appendChild(details);
                 item.appendChild(sub);
             }
 
