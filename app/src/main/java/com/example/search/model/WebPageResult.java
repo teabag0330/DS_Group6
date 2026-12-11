@@ -3,14 +3,14 @@ package com.example.search.model;
 import java.util.List;
 
 /**
- * Pure data model holding a single page's cleaned text and keyword scoring results.
+ * 單一網頁清洗後的純文字與計分結果。
  */
 public record WebPageResult(
         String url,
         String title,
         String snippet,
         String plainText,
-        List<KeywordMatch> matches,
+        List<Keyword.Match> matches,
         double pageScore,
         int depth,
         boolean fetched,
@@ -28,7 +28,7 @@ public record WebPageResult(
             String title,
             String snippet,
             String plainText,
-            List<KeywordMatch> matches,
+            List<Keyword.Match> matches,
             double pageScore
     ) {
         this(url, title, snippet, plainText, matches, pageScore,

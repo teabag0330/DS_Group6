@@ -1,6 +1,5 @@
 package com.example.search.phase3;
 
-import com.example.search.config.SearchProperties;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -13,30 +12,30 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * ============================================================================
  * 【Phase 3】網頁抓取與清理器（使用 Jsoup）
  * ============================================================================
- * 做三件簡單的事：
- *   1. 下載目標網頁（限制最多下載 512KB，避免被超大網頁拖慢）。
- *   2. 拿掉 <script>、<style>、<noscript>、<nav>、<footer>，只留乾淨的標題與正文。
- *   3. 找出同網站的子網頁連結（排除圖片、PDF、登入、購物車等無關頁），交給 SiteScoringService 建樹。
- *   ※ 如果網站封鎖（403/429）或逾時，自動退回用搜尋引擎給的「標題 + 摘要」計分。
+ * 職責：
+ *   1. 下載子網頁（或當 Tavily 沒附 raw_content 時下載主頁），設定短超時 2000ms 與 512KB 上限。
+ *   2. 拿掉 <script>、<style>、<noscript>、<nav>、<footer>，只留乾淨標題與純文字。
+ *   3. 抓失敗時（如 403/429/逾時）直接退回「標題 + 摘要」，避免好文章變 0 分。
  */
 @Service
-public class JsoupPageFetcher implements PageFetcher {
-    private static final int MAX_BODY_BYTES = 512 * 1024; // 單頁最多下載 512KB
+public class JsoupPageFetcher {
+    public static final int FETCH_TIMEOUT_MS = 2000;
+    private static final int MAX_BODY_BYTES = 512 * 1024;
     private static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-    // 不抓的檔案副檔名（圖片、壓縮檔、影音、樣式表）
+    private static final Pattern TEXT_URL_PATTERN = Pattern.compile("https?://[^\\s)\\]\"'<>]+");
     private static final Set<String> SKIPPED_EXTENSIONS = Set.of(
             ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico",
             ".pdf", ".zip", ".rar", ".mp4", ".mp3", ".css", ".js"
     );
-
-    // 不抓的功能頁路徑（登入、購物車、隱私政策、站內搜尋）
     private static final Set<String> BOILERPLATE_PATH_TOKENS = Set.of(
             "/login", "/signin", "/signup", "/register", "/logout",
             "/cart", "/checkout", "/privacy", "/terms", "/cookie",
@@ -44,32 +43,35 @@ public class JsoupPageFetcher implements PageFetcher {
             "/search", "/tag/", "/author/", "/ads"
     );
 
-    private final SearchProperties properties;
-
-    public JsoupPageFetcher(SearchProperties properties) {
-        this.properties = properties;
+    /** 單一網頁抓取後的結果 */
+    public record FetchedPage(
+            String title,
+            String plainText,
+            List<String> sameDomainChildUrls,
+            boolean fetched,
+            String fetchError
+    ) {
+        public FetchedPage(String title, String plainText, List<String> sameDomainChildUrls) {
+            this(title, plainText, sameDomainChildUrls, true, null);
+        }
     }
 
-    @Override
+    /** 連線下載網頁並清出純文字與同網域子連結；失敗時改用摘要 */
     public FetchedPage fetch(String url, String fallbackTitle, String fallbackSnippet, int maxChildLinks) {
         String fetchError;
         try {
-            // Step 3.1：用 Jsoup 連線抓 HTML
-            int timeoutMs = Math.max(properties.connectTimeoutMs(), properties.readTimeoutMs());
             Document doc = Jsoup.connect(url)
                     .userAgent(USER_AGENT)
                     .header("Accept-Language", "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
-                    .timeout(timeoutMs)
+                    .timeout(FETCH_TIMEOUT_MS)
                     .maxBodySize(MAX_BODY_BYTES)
                     .followRedirects(true)
                     .get();
 
-            // Step 3.2：先從完整 DOM 裡找出同網站子連結
             List<String> childUrls = maxChildLinks > 0
                     ? extractSameDomainLinks(doc, url, maxChildLinks)
                     : List.of();
 
-            // Step 3.3：刪掉導覽列、頁尾與程式碼區塊，只留使用者看得到的文字
             doc.select("script, style, noscript, nav, footer").remove();
             String bodyText = doc.body() != null ? doc.body().text() : doc.text();
             String docTitle = doc.title().isBlank() ? fallbackTitle : doc.title();
@@ -85,7 +87,7 @@ public class JsoupPageFetcher implements PageFetcher {
                     : e.getMessage();
         }
 
-        // 抓取失敗 → 改用「標題 + 摘要」當正文，避免整頁變 0 分
+        // 抓取失敗 → 改用搜尋引擎給的「標題 + 摘要」計分
         String fallbackText = Jsoup.parse(fallbackTitle + " " + fallbackSnippet).text();
         return new FetchedPage(fallbackTitle, fallbackText, List.of(), false, fetchError);
     }
@@ -103,25 +105,45 @@ public class JsoupPageFetcher implements PageFetcher {
         return new FetchedPage(title, combined, childUrls, true, null);
     }
 
-    /** 從 HTML 挑出最多 maxLinks 個「同網域、不是圖片/功能頁」的連結 */
-    private List<String> extractSameDomainLinks(Document doc, String rootUrl, int maxLinks) {
+    /** 從 Tavily raw_content（Markdown / 純文字）裡挑出同網域子連結，不必另外下載主頁 HTML */
+    public List<String> extractSameDomainLinksFromText(String rawText, String rootUrl, int maxLinks) {
         String rootHost = extractHost(rootUrl);
-        if (rootHost == null) {
+        if (rootHost == null || rawText == null || rawText.isBlank() || maxLinks <= 0) {
             return List.of();
         }
+        String normalizedRoot = stripFragment(rootUrl);
+        Set<String> unique = new LinkedHashSet<>();
+        Matcher m = TEXT_URL_PATTERN.matcher(rawText);
+        while (m.find() && unique.size() < maxLinks) {
+            String candidate = stripFragment(m.group());
+            if (isValidChildUrl(candidate, normalizedRoot, rootHost)) {
+                unique.add(candidate);
+            }
+        }
+        return new ArrayList<>(unique);
+    }
+
+    private List<String> extractSameDomainLinks(Document doc, String rootUrl, int maxLinks) {
+        String rootHost = extractHost(rootUrl);
+        if (rootHost == null) return List.of();
         String normalizedRoot = stripFragment(rootUrl);
         Set<String> unique = new LinkedHashSet<>();
 
         for (Element link : doc.select("a[href]")) {
             if (unique.size() >= maxLinks) break;
             String absUrl = stripFragment(link.absUrl("href"));
-            if (absUrl.isBlank() || absUrl.equalsIgnoreCase(normalizedRoot)) continue;
-            if (!absUrl.startsWith("http://") && !absUrl.startsWith("https://")) continue;
-            if (!rootHost.equalsIgnoreCase(extractHost(absUrl))) continue;
-            if (hasSkippedExtension(absUrl) || isBoilerplateLink(absUrl)) continue;
-            unique.add(absUrl);
+            if (isValidChildUrl(absUrl, normalizedRoot, rootHost)) {
+                unique.add(absUrl);
+            }
         }
         return new ArrayList<>(unique);
+    }
+
+    private boolean isValidChildUrl(String absUrl, String normalizedRoot, String rootHost) {
+        if (absUrl.isBlank() || absUrl.equalsIgnoreCase(normalizedRoot)) return false;
+        if (!absUrl.startsWith("http://") && !absUrl.startsWith("https://")) return false;
+        if (!rootHost.equalsIgnoreCase(extractHost(absUrl))) return false;
+        return !hasSkippedExtension(absUrl) && !isBoilerplateLink(absUrl);
     }
 
     private boolean isBoilerplateLink(String url) {
@@ -132,7 +154,7 @@ public class JsoupPageFetcher implements PageFetcher {
         return false;
     }
 
-    private String extractHost(String url) {
+    private static String extractHost(String url) {
         try {
             return URI.create(url).getHost();
         } catch (IllegalArgumentException e) {
@@ -140,12 +162,12 @@ public class JsoupPageFetcher implements PageFetcher {
         }
     }
 
-    private String stripFragment(String url) {
+    private static String stripFragment(String url) {
         int hash = url.indexOf('#');
         return hash >= 0 ? url.substring(0, hash) : url;
     }
 
-    private boolean hasSkippedExtension(String url) {
+    private static boolean hasSkippedExtension(String url) {
         String lower = url.toLowerCase(Locale.ROOT);
         int q = lower.indexOf('?');
         String path = q >= 0 ? lower.substring(0, q) : lower;

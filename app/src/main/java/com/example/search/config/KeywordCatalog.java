@@ -1,6 +1,6 @@
 package com.example.search.config;
 
-import com.example.search.model.KeywordDefinition;
+import com.example.search.model.Keyword;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.core.io.ClassPathResource;
@@ -12,7 +12,6 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,83 +20,61 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 【共用詞庫管理】啟動時載入 keywords.json（繁中/簡中/英文/共用詞庫與主題詞）與 stopwords.txt，
- * 供 Phase 1（語言主題詞）、Phase 2（降級前綴）、Phase 3（計分詞庫）與 Phase 4（停用詞）使用。
+ * ============================================================================
+ * 【共用詞庫】啟動時一次載入 keywords.json 與 stopwords.txt（不分語言，全部合併共用）
+ * ============================================================================
+ * 職責：
+ *   1. 把 keywords.json 裡所有的正向、負向關鍵字合併成同一份詞庫（不區分繁中/簡中/英文）。
+ *   2. 提供非 3C 查詢時要加上的預設主題詞（「手機」），以及受 1:5 上限限制的主題詞集合。
+ *   3. 在每次搜尋時，把使用者的查詢字詞以較高權重（userQueryWeight = 8.0）加到最前面。
  */
 @Component
 public class KeywordCatalog {
-    private static final String LANG_COMMON = "common";
+    public static final String PRIMARY_TOPIC_TERM = "手機";
+    public static final double USER_QUERY_WEIGHT = 8.0;
 
-    private final Map<QueryLanguage, List<KeywordDefinition>> keywordsByLanguage;
-    private final Map<QueryLanguage, List<String>> topicTermsByLanguage;
+    private final List<Keyword.Definition> allKeywords;
     private final Set<String> topicCapTerms;
     private final Set<String> stopwords;
-    private final SearchProperties properties;
 
-    public KeywordCatalog(ObjectMapper objectMapper, SearchProperties properties) throws IOException {
-        this.properties = properties;
-        this.keywordsByLanguage = new EnumMap<>(QueryLanguage.class);
-        this.topicTermsByLanguage = new EnumMap<>(QueryLanguage.class);
-        this.topicCapTerms = new HashSet<>();
-        loadUnifiedCatalog(objectMapper);
-        this.stopwords = loadStopwords();
-    }
+    public KeywordCatalog(ObjectMapper objectMapper) throws IOException {
+        Set<String> capTerms = new HashSet<>();
+        capTerms.add(PRIMARY_TOPIC_TERM.toLowerCase(Locale.ROOT));
 
-    private void loadUnifiedCatalog(ObjectMapper objectMapper) throws IOException {
         ClassPathResource resource = new ClassPathResource("keywords.json");
         try (var is = resource.getInputStream()) {
             CatalogFile catalog = objectMapper.readValue(is, CatalogFile.class);
 
-            Map<String, List<String>> rawTopics = catalog.topicTerms() == null ? Map.of() : catalog.topicTerms();
-            for (QueryLanguage lang : QueryLanguage.values()) {
-                List<String> terms = rawTopics.getOrDefault(lang.jsonKey(), List.of());
-                topicTermsByLanguage.put(lang, List.copyOf(terms));
-                if (!terms.isEmpty() && terms.get(0) != null && !terms.get(0).isBlank()) {
-                    topicCapTerms.add(terms.get(0).trim().toLowerCase(Locale.ROOT));
-                }
-            }
             if (catalog.topicSynonyms() != null) {
                 for (String syn : catalog.topicSynonyms()) {
                     if (syn != null && !syn.isBlank()) {
-                        topicCapTerms.add(syn.trim().toLowerCase(Locale.ROOT));
+                        capTerms.add(syn.trim().toLowerCase(Locale.ROOT));
                     }
                 }
             }
 
-            List<KeywordEntry> entries = catalog.keywords() == null ? List.of() : catalog.keywords();
-            List<KeywordEntry> common = entries.stream()
-                    .filter(e -> LANG_COMMON.equalsIgnoreCase(e.lang()))
-                    .toList();
-
-            for (QueryLanguage lang : QueryLanguage.values()) {
-                Map<String, KeywordDefinition> dedup = new LinkedHashMap<>();
-                for (KeywordEntry entry : common) {
-                    addEntry(dedup, entry);
+            Map<String, Keyword.Definition> dedup = new LinkedHashMap<>();
+            if (catalog.keywords() != null) {
+                for (KeywordEntry entry : catalog.keywords()) {
+                    if (entry == null || entry.name() == null || entry.name().isBlank()) continue;
+                    String cleanName = entry.name().trim();
+                    String key = cleanName.toLowerCase(Locale.ROOT);
+                    dedup.putIfAbsent(key, new Keyword.Definition(
+                            entry.category() == null ? "" : entry.category(),
+                            cleanName,
+                            entry.weight(),
+                            entry.wordBoundary()
+                    ));
                 }
-                for (KeywordEntry entry : entries) {
-                    if (lang.jsonKey().equalsIgnoreCase(entry.lang())) {
-                        addEntry(dedup, entry);
-                    }
-                }
-                keywordsByLanguage.put(lang, List.copyOf(dedup.values()));
             }
+            this.allKeywords = List.copyOf(dedup.values());
         }
+
+        this.topicCapTerms = Collections.unmodifiableSet(capTerms);
+        this.stopwords = loadStopwords();
     }
 
-    private static void addEntry(Map<String, KeywordDefinition> dedup, KeywordEntry entry) {
-        if (entry == null || entry.name() == null || entry.name().isBlank()) {
-            return;
-        }
-        String key = entry.name().trim().toLowerCase(Locale.ROOT);
-        dedup.putIfAbsent(key, new KeywordDefinition(
-                entry.category() == null ? "" : entry.category(),
-                entry.name().trim(),
-                entry.weight(),
-                entry.wordBoundary()
-        ));
-    }
-
-    private Set<String> loadStopwords() throws IOException {
+    private static Set<String> loadStopwords() throws IOException {
         ClassPathResource resource = new ClassPathResource("stopwords.txt");
         Set<String> loaded = new HashSet<>();
         try (var reader = new BufferedReader(new InputStreamReader(resource.getInputStream(), StandardCharsets.UTF_8))) {
@@ -112,113 +89,46 @@ public class KeywordCatalog {
         return Collections.unmodifiableSet(loaded);
     }
 
-    public List<KeywordDefinition> getDefaultKeywords() {
-        return getKeywordsForLanguage(QueryLanguage.ZH_TW);
-    }
-
-    public List<KeywordDefinition> getKeywordsForLanguage(QueryLanguage language) {
-        QueryLanguage resolved = language == null ? QueryLanguage.ZH_TW : language;
-        return keywordsByLanguage.getOrDefault(resolved, List.of());
-    }
-
-    public List<String> getTopicTerms(QueryLanguage language) {
-        QueryLanguage resolved = language == null ? QueryLanguage.ZH_TW : language;
-        return topicTermsByLanguage.getOrDefault(resolved, List.of());
-    }
-
-    public String getPrimaryTopicTerm(QueryLanguage language) {
-        List<String> terms = getTopicTerms(language);
-        return terms.isEmpty() ? "手機" : terms.get(0);
-    }
-
-    /**
-     * Progressive degradation prefixes per language: 手機 -> 3C -> 科技.
-     */
-    public List<String> getDegradationPrefixes(QueryLanguage language) {
-        QueryLanguage resolved = language == null ? QueryLanguage.ZH_TW : language;
-        return switch (resolved) {
-            case ZH_TW -> List.of("手機", "3C", "科技");
-            case ZH_CN -> List.of("手机", "3C", "科技");
-            case EN -> List.of("cellphone", "3C", "tech");
-        };
+    public List<Keyword.Definition> getAllKeywords() {
+        return allKeywords;
     }
 
     public Set<String> getTopicCapTerms() {
-        return Collections.unmodifiableSet(topicCapTerms);
+        return topicCapTerms;
     }
 
     public Set<String> getStopwords() {
         return stopwords;
     }
 
-    /**
-     * Legacy helper preserving single-string signature.
-     */
-    public List<KeywordDefinition> buildKeywordsForQuery(String query) {
-        QueryLanguage lang = QueryLanguage.detect(query);
-        List<String> tokens = new ArrayList<>();
-        if (query != null && !query.isBlank()) {
-            for (String token : query.trim().split("\\s+")) {
-                if (!token.isBlank()) {
-                    tokens.add(token);
-                }
-            }
-        }
-        return buildKeywordsForQuery(tokens, lang, false);
-    }
-
-    /**
-     * Merges user query tokens (with higher weight), optional implicit topic terms,
-     * and language-appropriate default 3C keywords without duplicates.
-     */
-    public List<KeywordDefinition> buildKeywordsForQuery(
-            List<String> queryTerms,
-            QueryLanguage language,
-            boolean includeImplicitTopics
-    ) {
-        Map<String, KeywordDefinition> merged = new LinkedHashMap<>();
+    /** 把「使用者查詢字詞（權重 8.0）」和「統一關鍵字詞庫」合併，重複的關鍵字只留一次 */
+    public List<Keyword.Definition> buildKeywordsForQuery(List<String> queryTerms) {
+        Map<String, Keyword.Definition> merged = new LinkedHashMap<>();
         if (queryTerms != null) {
             for (String token : queryTerms) {
                 if (token == null || token.isBlank()) continue;
                 String clean = token.trim();
-                boolean asciiShort = isShortAscii(clean);
+                boolean shortAscii = clean.matches("[A-Za-z0-9\\-]+") && clean.length() <= 3;
                 merged.putIfAbsent(
                         clean.toLowerCase(Locale.ROOT),
-                        new KeywordDefinition("使用者查詢", clean, properties.userQueryWeight(), asciiShort)
+                        new Keyword.Definition("使用者查詢", clean, USER_QUERY_WEIGHT, shortAscii)
                 );
             }
         }
-
-        List<KeywordDefinition> langDefaults = getKeywordsForLanguage(language);
-        for (KeywordDefinition def : langDefaults) {
+        for (Keyword.Definition def : allKeywords) {
             merged.putIfAbsent(def.name().toLowerCase(Locale.ROOT), def);
         }
-
-        if (includeImplicitTopics) {
-            for (String topic : getTopicTerms(language)) {
-                if (topic == null || topic.isBlank()) continue;
-                String key = topic.trim().toLowerCase(Locale.ROOT);
-                merged.putIfAbsent(key, new KeywordDefinition("預設3C主題詞", topic.trim(), 3.5, isShortAscii(topic.trim())));
-            }
-        }
-
         return new ArrayList<>(merged.values());
-    }
-
-    private static boolean isShortAscii(String token) {
-        return token.matches("[A-Za-z0-9\\-]+") && token.length() <= 3;
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record CatalogFile(
-            Map<String, List<String>> topicTerms,
             List<String> topicSynonyms,
             List<KeywordEntry> keywords
     ) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record KeywordEntry(
-            String lang,
             String category,
             String name,
             double weight,

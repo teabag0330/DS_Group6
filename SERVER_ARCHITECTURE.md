@@ -1,113 +1,109 @@
-# Beat Google — 3C 資訊推薦系統（精簡整合版架構）
+# Beat Google — 3C 資訊推薦系統架構
 
 > 第六組｜李兆恩、施舜寶、吳敘辰、林宏歷  
-> 主程式位置：`app/`（統一整合版 Spring Boot 網站專案，完整保留課堂資料結構與簡潔計分邏輯）
+> 主程式位置：`app/`（Spring Boot + JDK 21）
 
 ---
 
-## 1. 系統目標與處理流程
+## 1. 系統目標與主流程
 
-平常搜尋手機、筆電時，前幾名常被購物清單、多產品排行榜（例如「10 大電競筆電推薦」）、公關新聞稿與導購農場文佔據；而搜尋跨領域關鍵字（例如「馬里亞納海溝」）時，一般搜尋引擎也不會優先帶出 3C 相關資訊（例如「OPPO 馬里亞納晶片」）。
-
-本系統以**手寫課堂資料結構（`KeywordList`、`WebTree`、`MaxHeap`）**與 **DP 最長共同子字串（LCS）**為核心，搭配輕量 AI 切詞判斷、快速兩階段 3C 降級檢索，以及**正向總分壓縮上限＋營銷純度折扣演算法**，將真實使用心得與硬體規格評測推到最前面。
+本系統針對消費性電子（3C）資訊檢索設計，解決一般搜尋結果充斥導購排行榜、電商頁面與新聞稿的問題；遇到跨領域或撞名查詢（例如「馬里亞納海溝」）時，也會優先推薦具 3C 關聯的技術內容（例如「OPPO 馬里亞納晶片」）。
 
 ```
-使用者輸入查詢（例：馬里亞納海溝 / 電競筆電推薦 / 清明上河圖）
+使用者輸入查詢
    │
    ▼
-Phase 1｜語言偵測 + OpenAI gpt-4o-mini（Gemini Flash-Lite 備援）切詞與 LCS 驗證
-   ├── 1. Big5 / GB2312 / Latin 偵測語系（繁中 / 簡中 / 英文）
-   ├── 2. 優先呼叫 OpenAI gpt-4o-mini（單次 3500ms 逾時保護），失敗或逾時自動切換 Gemini Flash-Lite
-   ├── 3. 嚴格區分 3C／非 3C（如人名、地名、學校、動漫、畫作），並擷取 3C 撞名焦點 focus_term（如 馬里亞納）
-   ├── 4. 字元級 LCS 相似度 >= 2/3（不足最多重試 2 次）
-   └── 5. 總時間超過 aiTimeoutMs (7500ms) / 失敗 / 無金鑰 → 降級採用空白切詞
+Phase 1｜AI 切詞與 3C 判斷（OpenAiQueryService）
+   ├── 1. 呼叫 OpenAI gpt-4o-mini 進行切詞、判斷 is_3c 與撞名焦點 focus_term
+   ├── 2. 動態規劃字元級 LCS 相似度驗證（>= 2/3，不足最多重試 2 次）
+   └── 3. 超過 6000ms 或未設定金鑰時，自動採用空白切詞
    │
    ▼
-Phase 2 & 3｜快速兩階段 3C 降級檢索 + 兩層 WebTree 計分
+Phase 2｜搜尋檢索與兩層 3C 策略（TavilySearchService + SearchOrchestrator）
    ├── overall_is_3c = true  → 直接搜尋（DIRECT_3C）
-   ├── overall_is_3c = false → 快速兩階段降級：
-   │     ├── Stage 1：先搜尋第 1 層「手機 / 手机 / cellphone」（若有 focus_term 則以其聚焦）
-   │     │            純硬體 3C 詞 >= 3 種且純硬體分 >= 15.0 達 3 筆即提早中止
-   │     └── Stage 2：若 Stage 1 未達標，平行發出「3C、科技、非科技」Tavily 搜尋並單輪計分
-   ├── Virtual Threads 站點平行抓取；Jsoup 清除 <script>、<style>、<noscript>、<nav>、<footer>
-   ├── 同次搜尋內遇到 HTTP 403 / 429 網域短路改用 snippet；單頁上限 512KB、連線/讀取 2s/3s
-   ├── 第 0 層主頁成功且非多負向營銷頁時，在 SUBPAGE_BUDGET_MS (2800ms) 內爬取最多 2 層子網頁（扇出 2,1，單站最多 5 頁）
-   └── WordCounter（indexOf 零 Regex 邊界比對 + KeywordList 單向 Linked List）單頁計分 + WebTree 後序深度衰減 0.4^depth
+   ├── overall_is_3c = false → 先搜尋「手機 + 查詢／焦點詞」；若硬體 3C 命中 < 3 筆，再搜尋原查詢
+   └── 呼叫 Tavily Search API（include_raw_content: true），去重網址與標題
    │
    ▼
-Phase 4｜手寫 MaxHeap Top-K + LCS 相關詞推薦 + Debug 拆解
-   ├── MaxHeap（O(n) 建堆、O(k log n) extractMax）依 WebTree 總分取前 K 名（同分比 searchRank）
-   ├── LcsSuggester（跨站標題最長共同子字串）為主、KeywordDeriver 內文高頻詞為輔產出相關詞
-   └── 回傳結果與可展開的 Phase 1～4 Debug 面板
+Phase 3｜網頁樹建立與抗營銷計分（SiteScoringService + WordCounter + JsoupPageFetcher）
+   ├── 站點與子網頁皆以 parallelStream() 平行處理
+   ├── 主頁優先使用 Tavily raw_content 計分並擷取同網域連結；無正文時以 Jsoup 抓頁並清除頁首頁尾
+   ├── 針對非負分頁展開最多 2 層同網域子網頁（扇出 2、1，單站最多 5 頁，Jsoup 逾時 2000ms）
+   └── WordCounter 以 KeywordList 計分並算出 WebTree 後序深度衰減總分（0.4^depth）
+   │
+   ▼
+Phase 4｜Top-K 排名與相關詞推薦（RankingService + LcsSuggester）
+   ├── 使用手寫 MaxHeap 依 WebTree 總分取出前 K 名（同分時原搜尋名次較前者優先）
+   └── 以 LcsSuggester 跨站標題最長共同子字串（輔以高頻詞補位）產出相關搜尋詞
 ```
 
 ---
 
-## 2. 架構模組與課堂資料結構
+## 2. 模組與資料結構（`app/`）
 
-| 層級 | 檔案 | 職責（課堂解說重點） |
+| 分類 | 檔案 | 職責 |
 | :--- | :--- | :--- |
-| **資料結構核心** | `app/.../model/Keyword.java`<br>`app/.../model/KeywordNode.java`<br>`app/.../model/KeywordList.java` | **【Phase 3 核心】手寫單向 Linked List**：依 `\|score\|` 插入排序儲存網頁命中關鍵字 |
-| **多層網站樹** | `app/.../model/WebNode.java`<br>`app/.../model/WebTree.java` | **【Phase 3 核心】2 層多叉樹**：後序遍歷累加（套用 `0.4^depth` 深度衰減）、前序蒐集全文 |
-| **最大堆積** | `app/.../model/MaxHeap.java` | **【Phase 4 核心】手寫完全二元最大堆積**：`heapifyUp` / `heapifyDown` / `extractMax` 取 Top-K |
-| **共用設定與詞庫** | `app/.../config/QueryLanguage.java`<br>`app/.../config/KeywordCatalog.java`<br>`app/.../config/SearchProperties.java`<br>`app/.../resources/keywords.json` | 偵測繁中／簡中／英文，統一 JSON 管理三語詞庫、晶片詞、心得詞、主題詞與負向詞 |
-| **Phase 1 前處理** | `app/.../phase1/GeminiQueryService.java` | OpenAI `gpt-4o-mini` + Gemini Flash-Lite 備援切詞、嚴格 3C 判斷、LCS 驗證與 7500ms 計時器 |
-| **Phase 2 搜尋檢索** | `app/.../phase2/TavilySearchProvider.java` | 呼叫 Tavily Search API 取得候選網址並去除重複網址與重複標題 |
-| **Phase 3 爬樹計分** | `app/.../phase3/PageFetcher.java`<br>`app/.../phase3/JsoupPageFetcher.java`<br>`app/.../phase3/WordCounter.java`<br>`app/.../phase3/SiteScoringService.java` | 清除頁首頁尾抓正文、403/429 短路、限時 2 層 BFS 爬樹、單頁上限與營銷折扣計分 |
-| **Phase 4 排名推薦** | `app/.../phase4/RankingService.java`<br>`app/.../phase4/LcsSuggester.java`<br>`app/.../phase4/KeywordDeriver.java` | MaxHeap 取 Top-K、跨站標題 DP 最長共同子字串（LCS）推薦與內文高頻詞補位 |
-| **總指揮與介面** | `app/.../service/SearchOrchestrator.java`<br>`app/.../controller/SearchController.java`<br>`app/.../resources/static/index.html` | 依序串起 Phase 1～4、Virtual Threads 兩階段降級、`/api/search` 介面與 Debug 面板 |
+| **單向鏈結串列** | `model/Keyword.java`<br>`model/KeywordNode.java`<br>`model/KeywordList.java` | 儲存網頁命中的關鍵字明細，依 `\|score\|` 由大到小排序並走訪計算單頁貢獻 |
+| **多層網站樹** | `model/WebNode.java`<br>`model/WebTree.java`<br>`model/WebPageResult.java` | 建構主頁與 2 層子網頁樹狀結構；支援後序遍歷計分與前序蒐集全文 |
+| **最大堆積** | `model/MaxHeap.java` | 陣列式完全二元最大堆積，提供 $O(n)$ 建堆與 $O(k \log n)$ `extractMax()` |
+| **詞庫設定** | `config/KeywordCatalog.java`<br>`resources/keywords.json`<br>`resources/stopwords.txt` | 統一載入全站正向詞（晶片、實測、mobile01/PTT 心得）、負向營銷詞與主題同義詞 |
+| **Phase 1** | `phase1/OpenAiQueryService.java` | OpenAI `gpt-4o-mini` 切詞、3C 判斷、DP LCS 驗證與 `6000ms` 計時器 |
+| **Phase 2** | `phase2/TavilySearchService.java` | 呼叫 Tavily API（含 `include_raw_content: true`）取得候選網頁與正文 |
+| **Phase 3** | `phase3/JsoupPageFetcher.java`<br>`phase3/WordCounter.java`<br>`phase3/SiteScoringService.java` | 子連結抽取、HTML 雜訊過濾、2 層 `parallelStream()` 爬樹與單頁抗營銷計分 |
+| **Phase 4** | `phase4/RankingService.java`<br>`phase4/LcsSuggester.java` | 呼叫 `MaxHeap` 排名；以 DP 計算跨站標題最長共同子字串推薦相關詞 |
+| **主控與介面** | `service/SearchOrchestrator.java`<br>`controller/SearchController.java`<br>`model/SearchResponse.java`<br>`resources/static/index.html` | 串聯 Phase 1～4 流程、提供 `/api/search` 端點與可展開 Debug 資訊的前端介面 |
 
 ---
 
-## 3. 單頁計分與抗營銷反超演算法
+## 3. 核心計分與演算法重點
 
-針對「**多產品推薦文（如『10 大電競筆電推薦』）同時命中大量正向規格詞，導致分數反超無營銷詞的真實心得**」問題，採用**「上限壓縮 + 營銷純度折扣」**：
-
-1. **單詞與標題保護**：
-   - 內文單一關鍵字最多計 `countCap = 10` 次；標題命中額外加計 `min(titleCount, 2) × weight × 3.0`；單一關鍵字得分上限 `±50.0`。
-   - **5:1 搜尋字詞上限**：使用者查詢字詞的計分次數最多為「預設正權重關鍵字出現總次數 × 5」，防止非 3C 頁面靠重複搜尋字衝高分數。
-   - **1:5 主題詞同義詞上限**：預設主題詞（如 `手機`、`手机`、`cellphone`、`phone`、`smartphone`）合計最多計 `max(5, 5 × 使用者查詢字詞內文次數)` 次，避免純手機廣告頁洗高分。
-2. **正向總分軟上限壓縮（`maxPositiveScore = 250.0`）**：
-   - 若單頁正向總分 $P_{\text{raw}} > 250$，超出部分壓縮為 `10%`：
-     $$P_{\text{eff}} = \min(P_{\text{raw}}, 250) + 0.1 \times \max(0,\ P_{\text{raw}} - 250)$$
+### 3.1 單頁計分與抗營銷純度公式（`WordCounter`）
+1. **單詞次數與標題加權**：
+   - 內文單一關鍵字上限 `COUNT_CAP = 10` 次；標題命中加計 `min(titleCount, 2) × weight × 3.0`。
+   - 單一關鍵字（內文 + 標題）貢獻上限為 `±50.0`。
+   - **查詢詞 5:1 上限**：使用者輸入詞彙的總計分次數不超過「預設正權重關鍵字內文次數 × 5」。
+   - **主題詞 1:5 上限**：預設主題詞（`手機`、`手机`、`cellphone`、`phone`、`smartphone`）合計最多計 `max(5, 5 × 使用者查詢詞內文次數)` 次。
+2. **正向總分軟上限（`MAX_POSITIVE_SCORE = 250.0`）**：
+   $$P_{\text{eff}} = \min(P_{\text{raw}},\ 250) + 0.1 \times \max(0,\ P_{\text{raw}} - 250)$$
 3. **營銷純度折扣（`marketingDiscount`）**：
-   - 統計單頁命中負向營銷／農場／電商／通訊行關鍵詞的**種類數 $k$**（如 `排行榜`、`好物推薦`、`酷澎`、`momo購物`、`懶人包`、`攜碼`、`限量搶購`）：
-     $$\text{discount} = \max(0.20,\ 1.0 - 0.15 \times k)$$
-     $$\text{pageScore} = (P_{\text{eff}} \times \text{discount}) + N$$
-     （其中 $N \le 0$ 為所有負向關鍵字扣分總和）
+   依頁面命中的負向關鍵詞種類數 $k$（如 `排行榜`、`好物推薦`、`酷澎`、`momo購物`、`攜碼`、`限量搶購`）按比例折扣正向總分：
+   $$\text{discount} = \max(0.20,\ 1.0 - 0.15 \times k)$$
+   $$\text{pageScore} = (P_{\text{eff}} \times \text{discount}) + N$$
+   （其中 $N \le 0$ 為負向關鍵字扣分總和）
+
+### 3.2 網站樹後序加總（`WebTree`）
+- 最大深度 `SUBPAGE_MAX_DEPTH = 2`，每層扇出 `[2, 1]`，單站上限 `5` 頁。
+- 第 $d$ 層節點分數乘以 $0.4^d$ 後，以後序遍歷由葉節點向上累加至根節點。
+
+### 3.3 動態規劃 LCS（`OpenAiQueryService` & `LcsSuggester`）
+- **Phase 1 查詢驗證**：計算 `LCS(原查詢, AI切詞拼接) / max(|原查詢|, |AI切詞拼接|)`，門檻 `2/3`。
+- **Phase 4 相關詞推薦**：對前 10 名結果標題移除原查詢字詞（LCS 達詞長 `2/3` 換成隔字元 `｜`），再對不同網站標題兩兩計算最長共同子字串（至少出現在 3 個不同網站），不足 `6` 個時由前 3 名全文高頻詞補滿。
 
 ---
 
 ## 4. 目錄與執行方式
 
-### 工作區目錄整理
-- `app/`：正常 Demo 所需之完整程式碼、詞庫與前端頁面
-- `run.bat` / `run.sh`：根目錄一鍵啟動捷徑（Windows 呼叫 `app\run.bat`；macOS / Linux 呼叫 `app/run.sh`）
-- `SERVER_ARCHITECTURE.md`：本系統架構與演算法說明文件
-- `tools/`：獨立存放測試與調校工具（含 `benchmark-4queries.ps1`、`ITERATION_GOAL.md`、`ITERATION_LOG.md`），與正式 Demo 分離
+### 專案目錄
+- `app/`：系統主程式、詞庫設定、單元／整合測試與前端靜態網頁
+- `run.bat` / `run.sh`：Windows 與 macOS / Linux 一鍵啟動腳本
+- `SERVER_ARCHITECTURE.md`：系統架構與演算法說明文件
+- `tools/`：實測腳本與紀錄工具（`benchmark-4queries.ps1`、`ITERATION_GOAL.md`、`ITERATION_LOG.md`）
 
 ### 金鑰設定
 複製 `app/src/main/resources/secrets.properties.example` 為 `app/src/main/resources/secrets.properties`（已列入 `.gitignore`）：
-- `tavily.apiKey=...`（必填，Phase 2 搜尋來源）
-- `openai.apiKey=...`（選填，Phase 1 主模型 `gpt-4o-mini`；未設定或失敗時可自動切換 Gemini，皆無則降級為空白切詞）
-- `gemini.apiKey=...`（選填，Phase 1 備援模型 `gemini-flash-lite-latest`）
+- `tavily.apiKey`：Tavily Search API 金鑰（Phase 2 搜尋必填）
+- `openai.apiKey`：OpenAI API 金鑰（Phase 1 `gpt-4o-mini` 切詞與 3C 判斷，選填）
 
-### Windows PowerShell 執行指令
+### 啟動指令
 ```powershell
+# Windows（PowerShell）
 cd C:\Users\holly\Desktop\DS_Group6\app
-
-# 執行單元與整合測試
 .\mvnw.cmd test
-
-# 啟動網站伺服器（瀏覽器開啟 http://localhost:8080/）
 .\mvnw.cmd spring-boot:run
 ```
-
-### macOS / Linux 執行指令
 ```bash
-# 於專案根目錄直接啟動
+# macOS / Linux
 bash run.sh
-# 或先賦予執行權限後雙擊／執行：chmod +x run.sh app/run.sh app/mvnw && ./run.sh
 ```
 
 ---
@@ -116,7 +112,7 @@ bash run.sh
 
 | 成員 | 負責部分 | 對應模組 |
 | :--- | :--- | :--- |
-| **林宏歷** | 前端頁面與 Demo | `index.html`（排名結果、可展開 Phase 1～4 Debug 面板、2 層子網頁展開） |
-| **李兆恩** | 搜尋來源、AI 與 API | `phase1/GeminiQueryService`（OpenAI + Gemini 備援）、`phase2/TavilySearchProvider`、`controller/SearchController` |
-| **施舜寶** | 抓網頁與多語關鍵字詞庫 | `phase3/JsoupPageFetcher`、`phase3/WordCounter`、`config/QueryLanguage`、`keywords.json` |
-| **吳敘辰** | 資料結構與主流程 | `model/KeywordList`、`model/WebTree`、`model/MaxHeap`、`phase4/RankingService`、`phase4/LcsSuggester`、`phase4/KeywordDeriver`、`service/SearchOrchestrator` |
+| **林宏歷** | 前端頁面與 Demo | `index.html`（排名結果、Phase 1～4 Debug 面板、2 層子網頁展開） |
+| **李兆恩** | AI 前處理、搜尋來源與 API | `phase1/OpenAiQueryService`、`phase2/TavilySearchService`、`controller/SearchController` |
+| **施舜寶** | 抓網頁與關鍵字詞庫 | `phase3/JsoupPageFetcher`、`phase3/WordCounter`、`config/KeywordCatalog`、`keywords.json` |
+| **吳敘辰** | 資料結構與主流程 | `model/KeywordList`、`model/WebTree`、`model/MaxHeap`、`phase4/RankingService`、`phase4/LcsSuggester`、`service/SearchOrchestrator` |

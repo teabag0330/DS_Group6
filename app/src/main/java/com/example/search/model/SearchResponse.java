@@ -1,10 +1,11 @@
 package com.example.search.model;
 
+import com.example.search.phase1.OpenAiQueryService;
+
 import java.util.List;
 
 /**
- * Simplified API JSON response contract returned by /api/search,
- * including Phase 1 AI status, Phase 2 degradation steps, 3-layer subpages, and score breakdown.
+ * 回傳給前端 /api/search 的完整 JSON 結構。
  */
 public record SearchResponse(
         String query,
@@ -15,13 +16,7 @@ public record SearchResponse(
         AiPreprocessSummary aiPreprocess,
         DebugTrace debugTrace
 ) {
-    public SearchResponse(
-            String query,
-            String provider,
-            List<String> derivedKeywords,
-            List<RankedSiteResult> results,
-            String error
-    ) {
+    public SearchResponse(String query, String provider, List<String> derivedKeywords, List<RankedSiteResult> results, String error) {
         this(query, provider, derivedKeywords, results, error, null, null);
     }
 
@@ -29,7 +24,7 @@ public record SearchResponse(
             String detectedLanguage,
             String rawQuery,
             String effectiveQuery,
-            List<QueryPreprocessResult.TermClassification> terms,
+            List<OpenAiQueryService.TermClassification> terms,
             boolean overallIs3c,
             double lcsScore,
             int retryCount,
@@ -61,12 +56,7 @@ public record SearchResponse(
             List<CandidateSnapshot> rawCandidates
     ) {}
 
-    public record CandidateSnapshot(
-            int searchRank,
-            String sourceTier,
-            String title,
-            String url
-    ) {}
+    public record CandidateSnapshot(int searchRank, String sourceTier, String title, String url) {}
 
     public record SubpageSummary(
             int depth,
@@ -101,7 +91,7 @@ public record SearchResponse(
             String fetchError,
             String snippet,
             ScoreBreakdownSummary scoreBreakdown,
-            List<KeywordMatch> keywords,
+            List<Keyword.Match> keywords,
             List<SubpageSummary> subpages
     ) {}
 }

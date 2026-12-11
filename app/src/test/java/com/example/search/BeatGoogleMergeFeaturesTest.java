@@ -1,10 +1,8 @@
 package com.example.search;
 
-import com.example.search.config.SearchProperties;
-import com.example.search.model.KeywordDefinition;
-import com.example.search.model.KeywordMatch;
-import com.example.search.phase4.LcsSuggester;
+import com.example.search.model.Keyword;
 import com.example.search.phase3.WordCounter;
+import com.example.search.phase4.LcsSuggester;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -14,35 +12,33 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class BeatGoogleMergeFeaturesTest {
 
-    private final SearchProperties props = new SearchProperties(10, 10, 20, 3, 3000, 5000, 6, 8.0);
-    private final WordCounter wordCounter = new WordCounter(props);
+    private final WordCounter wordCounter = new WordCounter();
 
     @Test
     void enforcesOneToFiveTopicCapAcrossSynonyms() {
-        List<KeywordDefinition> keys = List.of(
-                new KeywordDefinition("使用者查詢", "海溝", 8.0, false),
-                new KeywordDefinition("品牌產品", "手機", 3.0, false),
-                new KeywordDefinition("品牌產品", "phone", 3.0, true)
+        List<Keyword.Definition> keys = List.of(
+                new Keyword.Definition("使用者查詢", "海溝", 8.0, false),
+                new Keyword.Definition("品牌產品", "手機", 3.0, false),
+                new Keyword.Definition("品牌產品", "phone", 3.0, true)
         );
         Set<String> queryTerms = Set.of("海溝");
         Set<String> topicTerms = Set.of("手機", "手机", "cellphone", "phone", "smartphone");
 
-        // Query term appears once -> topic synonyms share max(5, 5*1) = 5 total body hits
         String text = "海溝 " + "手機 ".repeat(4) + "phone ".repeat(4);
         WordCounter.PageScoreSummary summary = wordCounter.scorePage("", text, keys, queryTerms, topicTerms);
 
         int topicEffectiveTotal = summary.matches().stream()
                 .filter(m -> m.name().equals("手機") || m.name().equals("phone"))
-                .mapToInt(KeywordMatch::effectiveCount)
+                .mapToInt(Keyword.Match::effectiveCount)
                 .sum();
         assertThat(topicEffectiveTotal).isEqualTo(5);
     }
 
     @Test
     void doesNotCapTopicTermWhenUserExplicitlySearchesIt() {
-        List<KeywordDefinition> keys = List.of(
-                new KeywordDefinition("使用者查詢", "手機", 3.0, false),
-                new KeywordDefinition("關注面向", "散熱", 5.0, false)
+        List<Keyword.Definition> keys = List.of(
+                new Keyword.Definition("使用者查詢", "手機", 3.0, false),
+                new Keyword.Definition("關注面向", "散熱", 5.0, false)
         );
         Set<String> queryTerms = Set.of("手機");
         Set<String> topicTerms = Set.of("手機", "phone");
@@ -50,7 +46,7 @@ class BeatGoogleMergeFeaturesTest {
         String text = "散熱 散熱 " + "手機 ".repeat(9);
         WordCounter.PageScoreSummary summary = wordCounter.scorePage("", text, keys, queryTerms, topicTerms);
 
-        KeywordMatch phoneMatch = summary.matches().stream()
+        Keyword.Match phoneMatch = summary.matches().stream()
                 .filter(m -> m.name().equals("手機"))
                 .findFirst()
                 .orElseThrow();

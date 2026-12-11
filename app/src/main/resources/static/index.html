@@ -314,7 +314,7 @@
         }
         input.value = q;
         btn.disabled = true;
-        statusEl.textContent = 'Phase 1 AI 前處理 → 搜尋引擎檢索 → 兩層 WebTree 爬取與綜合評分中…';
+        statusEl.textContent = 'Phase 1 OpenAI 前處理 → Tavily 檢索 → 兩層 WebTree 爬取與綜合評分中…';
         debugDrawerEl.style.display = 'none';
         debugDrawerEl.innerHTML = '';
         derivedEl.innerHTML = '';
@@ -380,12 +380,12 @@
             p1.className = 'stage-card';
             const h1 = document.createElement('div');
             h1.className = 'stage-title';
-            h1.textContent = 'Phase 1｜語言偵測、Gemini Flash 切詞與 LCS 驗證（' + ai.elapsedMs + ' ms）';
+            h1.textContent = 'Phase 1｜OpenAI gpt-4o-mini 切詞與 LCS 驗證（' + ai.elapsedMs + ' ms）';
 
             const r1 = document.createElement('div');
             r1.className = 'debug-row';
             r1.append(
-                makePill('語言：' + ai.detectedLanguage, ''),
+                makePill('詞庫：' + ai.detectedLanguage, ''),
                 makePill('模型：' + (ai.model || '-'), ''),
                 makePill('狀態：' + ai.status, ai.status === 'AI_OK' ? 'ok' : 'warn'),
                 makePill('LCS：' + Number(ai.lcsScore).toFixed(3), ai.lcsScore >= 0.666 ? 'ok' : 'warn'),

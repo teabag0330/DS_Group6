@@ -11,17 +11,9 @@ public class KeywordList {
     private KeywordNode head;
     private int size;
 
-    public int size() {
-        return size;
-    }
-
-    public boolean isEmpty() {
-        return size == 0;
-    }
-
-    public KeywordNode getHead() {
-        return head;
-    }
+    public int size() { return size; }
+    public boolean isEmpty() { return size == 0; }
+    public KeywordNode getHead() { return head; }
 
     /** 依 |score| 由大到小、同分依 rawCount 由大到小插入 Linked List */
     public void add(Keyword k) {
@@ -55,9 +47,9 @@ public class KeywordList {
         return total;
     }
 
-    /** 轉成 KeywordMatch 清單給 JSON 回傳與前端顯示 */
-    public List<KeywordMatch> toMatchList() {
-        List<KeywordMatch> list = new ArrayList<>(size);
+    /** 轉成 Keyword.Match 清單給 JSON 回傳與前端顯示 */
+    public List<Keyword.Match> toMatchList() {
+        List<Keyword.Match> list = new ArrayList<>(size);
         for (KeywordNode cur = head; cur != null; cur = cur.next) {
             list.add(cur.data.toMatch());
         }

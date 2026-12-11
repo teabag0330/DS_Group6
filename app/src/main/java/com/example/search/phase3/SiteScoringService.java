@@ -1,94 +1,65 @@
 package com.example.search.phase3;
 
-import com.example.search.config.SearchProperties;
-import com.example.search.model.KeywordDefinition;
-import com.example.search.model.SearchCandidate;
+import com.example.search.model.Keyword;
 import com.example.search.model.WebNode;
 import com.example.search.model.WebPageResult;
 import com.example.search.model.WebTree;
-import jakarta.annotation.PreDestroy;
+import com.example.search.phase2.TavilySearchService;
 import org.springframework.stereotype.Service;
 
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * ============================================================================
- * 【Phase 3】單一網站爬樹與計分器（建立 2 層 WebTree）
+ * 【Phase 3】單一網站爬樹與計分器（極簡 2 層 WebTree + 直白 parallelStream）
  * ============================================================================
  * 流程步驟：
- *   1. 抓取第 0 層主頁（root），用 WordCounter 算出主頁分數。
- *   2. 如果主頁抓失敗（例如 403/429）或明顯是負分營銷頁，直接跳過子網頁，不浪費時間。
- *   3. 否則在 2800ms 時間預算內，用 BFS 一層一層往下爬最多 2 層同網站子網頁（同時去重）。
- *   4. 全部建進 WebTree 後，呼叫 WebTree.calculatePostOrderScore(0.4) 用後序遍歷算出整棵樹總分。
+ *   1. 主頁優先直接使用 Tavily 回傳的 raw_content（不用重抓、不受 403/429 影響）；若沒有才用 Jsoup 抓。
+ *   2. 如果主頁抓失敗或本身是負分營銷頁，就不必往下爬子網頁。
+ *   3. 否則用最簡單的 2 層 BFS 迴圈 + parallelStream() 同時抓子網頁（單頁 2000ms 超時自然控管時間）。
+ *   4. 放進 WebTree 後，呼叫 calculatePostOrderScore(0.4) 算整站總分。
  */
 @Service
 public class SiteScoringService {
-    private static final long SUBPAGE_BUDGET_MS = 2800L; // 單一網站所有子網頁的總等待上限
+    public static final int SUBPAGE_MAX_DEPTH = 2;
+    public static final int[] SUBPAGE_FAN_OUT = {2, 1};
+    public static final int MAX_PAGES_PER_SITE = 5;
+    public static final double DEPTH_DECAY = 0.4;
 
-    private final PageFetcher pageFetcher;
+    private final JsoupPageFetcher pageFetcher;
     private final WordCounter wordCounter;
-    private final SearchProperties properties;
-    private final ExecutorService subpageExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
-    public SiteScoringService(PageFetcher pageFetcher, WordCounter wordCounter, SearchProperties properties) {
+    public SiteScoringService(JsoupPageFetcher pageFetcher, WordCounter wordCounter) {
         this.pageFetcher = pageFetcher;
         this.wordCounter = wordCounter;
-        this.properties = properties;
-    }
-
-    public WebTree buildAndScoreSite(SearchCandidate candidate, List<KeywordDefinition> keywords) {
-        return buildAndScoreSite(candidate, keywords, Set.of(), Set.of(), ConcurrentHashMap.newKeySet());
     }
 
     public WebTree buildAndScoreSite(
-            SearchCandidate candidate,
-            List<KeywordDefinition> keywords,
-            Set<String> queryTermNames
-    ) {
-        return buildAndScoreSite(candidate, keywords, queryTermNames, Set.of(), ConcurrentHashMap.newKeySet());
-    }
-
-    public WebTree buildAndScoreSite(
-            SearchCandidate candidate,
-            List<KeywordDefinition> keywords,
+            TavilySearchService.Candidate candidate,
+            List<Keyword.Definition> keywords,
             Set<String> queryTermNames,
             Set<String> topicTermNames
     ) {
-        return buildAndScoreSite(candidate, keywords, queryTermNames, topicTermNames, ConcurrentHashMap.newKeySet());
-    }
+        // Step 3.1：主頁優先吃 Tavily raw_content，沒有才呼叫 Jsoup
+        JsoupPageFetcher.FetchedPage rootFetched;
+        if (candidate.rawContent() != null && !candidate.rawContent().isBlank()) {
+            String fullText = (candidate.title() + " " + candidate.rawContent()).replaceAll("\\s+", " ").trim();
+            List<String> childLinks = pageFetcher.extractSameDomainLinksFromText(
+                    candidate.rawContent(), candidate.url(), SUBPAGE_FAN_OUT[0]
+            );
+            rootFetched = new JsoupPageFetcher.FetchedPage(candidate.title(), fullText, childLinks, true, null);
+        } else {
+            rootFetched = pageFetcher.fetch(
+                    candidate.url(), candidate.title(), candidate.snippet(), SUBPAGE_FAN_OUT[0]
+            );
+        }
 
-    /**
-     * 【Phase 3 主入口】為一個候選網站建立 WebTree 並完成計分
-     */
-    public WebTree buildAndScoreSite(
-            SearchCandidate candidate,
-            List<KeywordDefinition> keywords,
-            Set<String> queryTermNames,
-            Set<String> topicTermNames,
-            Set<String> blockedHosts
-    ) {
-        int maxDepth = properties.subpageMaxDepth();
-        int maxPages = properties.maxPagesPerSite();
-        int rootFanOut = properties.fanOutAtDepth(0);
-
-        // Step 3.1：抓取並計算第 0 層（根網頁）分數
-        PageFetcher.FetchedPage rootFetched = fetchWithHostCache(
-                candidate.url(), candidate.title(), candidate.snippet(), rootFanOut, blockedHosts
-        );
         String resolvedTitle = (rootFetched.title() == null || rootFetched.title().isBlank())
-                ? candidate.title()
-                : rootFetched.title();
+                ? candidate.title() : rootFetched.title();
 
         WebPageResult rootResult = scoreSinglePage(
                 candidate.url(), resolvedTitle, candidate.snippet(), rootFetched.plainText(),
@@ -96,117 +67,79 @@ public class SiteScoringService {
         );
         WebNode rootNode = new WebNode(rootResult);
 
-        // Step 3.2：如果根網頁抓不到、沒子連結，或已經是負分營銷頁 → 不必往下爬子網頁
+        // Step 3.2：若主頁抓失敗、沒子連結，或是負分營銷頁 → 不再往下爬子網頁
         boolean skipSubpages = !rootFetched.fetched()
                 || rootFetched.sameDomainChildUrls().isEmpty()
                 || (rootResult.negativeDistinctCount() >= 2 && rootResult.pageScore() < 0);
 
-        // Step 3.3：用 BFS 一層一層爬子網頁（第 1 層 → 第 2 層）
-        if (!skipSubpages && maxDepth > 0 && maxPages > 1) {
-            crawlSubpagesBfs(rootNode, candidate.url(), rootFetched.sameDomainChildUrls(),
-                    keywords, queryTermNames, topicTermNames, blockedHosts, maxDepth, maxPages);
+        // Step 3.3：極簡 2 層 BFS 爬子網頁（用 parallelStream 平行抓取）
+        if (!skipSubpages) {
+            crawlTwoLayers(rootNode, candidate.url(), rootFetched.sameDomainChildUrls(),
+                    keywords, queryTermNames, topicTermNames);
         }
 
-        // Step 3.4：呼叫核心資料結構 WebTree，以後序遍歷加總各層分數（深度衰減 0.4^depth）
+        // Step 3.4：呼叫 WebTree 後序遍歷計算深度衰減總分（0.4^depth）
         WebTree tree = new WebTree(rootNode);
         tree.setSearchRank(candidate.searchRank());
-        tree.calculatePostOrderScore(properties.depthDecay());
+        tree.calculatePostOrderScore(DEPTH_DECAY);
         return tree;
     }
 
-    /** 一層一層平行抓取同網站子網頁，超過時間預算就直接停止 */
-    private void crawlSubpagesBfs(
+    private void crawlTwoLayers(
             WebNode rootNode,
             String rootUrl,
             List<String> rootChildren,
-            List<KeywordDefinition> keywords,
+            List<Keyword.Definition> keywords,
             Set<String> queryTermNames,
-            Set<String> topicTermNames,
-            Set<String> blockedHosts,
-            int maxDepth,
-            int maxPages
+            Set<String> topicTermNames
     ) {
-        Set<String> visitedUrls = new HashSet<>();
-        visitedUrls.add(normalizeUrl(rootUrl));
-        AtomicInteger pageCount = new AtomicInteger(1);
+        Set<String> visited = new HashSet<>();
+        visited.add(normalizeUrl(rootUrl));
+        int totalPages = 1;
 
-        List<FrontierItem> currentLevel = new ArrayList<>();
-        currentLevel.add(new FrontierItem(rootNode, rootChildren));
+        List<FrontierItem> currentLevel = List.of(new FrontierItem(rootNode, rootChildren));
 
-        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SUBPAGE_BUDGET_MS);
-
-        for (int depth = 0; depth < maxDepth && !currentLevel.isEmpty() && pageCount.get() < maxPages; depth++) {
-            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-            if (remainingMs <= 100L) {
-                break; // 時間預算用完就提早結束，不拖慢整個搜尋
-            }
-
+        for (int depth = 0; depth < SUBPAGE_MAX_DEPTH && !currentLevel.isEmpty() && totalPages < MAX_PAGES_PER_SITE; depth++) {
             int nextDepth = depth + 1;
-            int childFanOut = properties.fanOutAtDepth(nextDepth);
+            int parentFanOut = SUBPAGE_FAN_OUT[depth];
+            int childFanOut = (nextDepth < SUBPAGE_MAX_DEPTH) ? SUBPAGE_FAN_OUT[nextDepth] : 0;
 
-            // 收集這一層要抓的所有子網頁（去重 + 限制頁數）
+            // 挑出這一層不重複的子網頁清單
             List<ChildTask> tasks = new ArrayList<>();
             for (FrontierItem item : currentLevel) {
-                int parentCap = properties.fanOutAtDepth(depth);
                 int added = 0;
                 for (String childUrl : item.childUrls()) {
-                    if (added >= parentCap || pageCount.get() >= maxPages) break;
-                    String normalized = normalizeUrl(childUrl);
-                    if (normalized.isEmpty() || !visitedUrls.add(normalized)) continue;
-                    pageCount.incrementAndGet();
+                    if (added >= parentFanOut || totalPages >= MAX_PAGES_PER_SITE) break;
+                    String norm = normalizeUrl(childUrl);
+                    if (norm.isEmpty() || !visited.add(norm)) continue;
+                    totalPages++;
                     added++;
                     tasks.add(new ChildTask(item.parent(), childUrl));
                 }
             }
             if (tasks.isEmpty()) break;
 
-            // 用 Virtual Threads 同時抓取這一層的所有子網頁
-            List<CompletableFuture<FetchedChildResult>> futures = new ArrayList<>();
-            for (ChildTask task : tasks) {
-                futures.add(CompletableFuture.supplyAsync(() -> {
-                    PageFetcher.FetchedPage fetched = fetchWithHostCache(
-                            task.url(), task.url(), "", childFanOut, blockedHosts
-                    );
-                    return new FetchedChildResult(task.parent(), task.url(), fetched);
-                }, subpageExecutor));
-            }
+            // 一行 parallelStream() 同時抓取這一層的子網頁
+            List<FetchedChild> fetchedList = tasks.parallelStream()
+                    .map(t -> new FetchedChild(t.parent(), t.url(),
+                            pageFetcher.fetch(t.url(), t.url(), "", childFanOut)))
+                    .toList();
 
-            try {
-                CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new))
-                        .get(remainingMs, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            } catch (Exception ignored) {
-                // 逾時或部分失敗：只收已經抓完的子網頁
-            }
-
-            // 把抓成功的子網頁計分並掛到父節點底下
             List<FrontierItem> nextLevel = new ArrayList<>();
-            for (CompletableFuture<FetchedChildResult> future : futures) {
-                if (!future.isDone() || future.isCompletedExceptionally()) {
-                    future.cancel(true);
-                    continue;
-                }
-                FetchedChildResult res = future.join();
-                PageFetcher.FetchedPage childFetched = res.fetched();
-                if (!childFetched.fetched() || childFetched.plainText() == null || childFetched.plainText().isBlank()) {
-                    continue;
-                }
-                String childTitle = (childFetched.title() == null || childFetched.title().isBlank())
-                        ? res.url()
-                        : childFetched.title();
+            for (FetchedChild item : fetchedList) {
+                JsoupPageFetcher.FetchedPage page = item.fetched();
+                if (!page.fetched() || page.plainText() == null || page.plainText().isBlank()) continue;
 
-                WebPageResult childResult = scoreSinglePage(
-                        res.url(), childTitle, "", childFetched.plainText(),
-                        keywords, queryTermNames, topicTermNames, nextDepth,
-                        childFetched.fetched(), childFetched.fetchError()
+                String title = (page.title() == null || page.title().isBlank()) ? item.url() : page.title();
+                WebPageResult result = scoreSinglePage(
+                        item.url(), title, "", page.plainText(),
+                        keywords, queryTermNames, topicTermNames, nextDepth, page.fetched(), page.fetchError()
                 );
-                WebNode childNode = new WebNode(childResult);
-                res.parent().addChild(childNode);
+                WebNode childNode = new WebNode(result);
+                item.parent().addChild(childNode);
 
-                if (!childFetched.sameDomainChildUrls().isEmpty()) {
-                    nextLevel.add(new FrontierItem(childNode, childFetched.sameDomainChildUrls()));
+                if (!page.sameDomainChildUrls().isEmpty()) {
+                    nextLevel.add(new FrontierItem(childNode, page.sameDomainChildUrls()));
                 }
             }
             currentLevel = nextLevel;
@@ -214,16 +147,9 @@ public class SiteScoringService {
     }
 
     private WebPageResult scoreSinglePage(
-            String url,
-            String title,
-            String snippet,
-            String plainText,
-            List<KeywordDefinition> keywords,
-            Set<String> queryTermNames,
-            Set<String> topicTermNames,
-            int depth,
-            boolean fetched,
-            String fetchError
+            String url, String title, String snippet, String plainText,
+            List<Keyword.Definition> keywords, Set<String> queryTermNames, Set<String> topicTermNames,
+            int depth, boolean fetched, String fetchError
     ) {
         WordCounter.PageScoreSummary summary = wordCounter.scorePage(
                 title, plainText, keywords, queryTermNames, topicTermNames
@@ -237,41 +163,6 @@ public class SiteScoringService {
         );
     }
 
-    /** 如果這個網域在本次搜尋中已經回傳過 403/429，就直接略過連線改用摘要 */
-    private PageFetcher.FetchedPage fetchWithHostCache(
-            String url,
-            String fallbackTitle,
-            String fallbackSnippet,
-            int maxChildLinks,
-            Set<String> blockedHosts
-    ) {
-        String host = extractHost(url);
-        if (host != null && blockedHosts != null && blockedHosts.contains(host)) {
-            String fallback = ((fallbackTitle == null ? "" : fallbackTitle) + " "
-                    + (fallbackSnippet == null ? "" : fallbackSnippet)).trim();
-            return new PageFetcher.FetchedPage(fallbackTitle, fallback, List.of(), false, "已略過（同網域 403/429 限制）");
-        }
-        PageFetcher.FetchedPage result = pageFetcher.fetch(url, fallbackTitle, fallbackSnippet, maxChildLinks);
-        if (!result.fetched() && host != null && blockedHosts != null && isRateOrBlockError(result.fetchError())) {
-            blockedHosts.add(host);
-        }
-        return result;
-    }
-
-    private static boolean isRateOrBlockError(String error) {
-        return error != null && (error.contains("Status=403") || error.contains("Status=429"));
-    }
-
-    private static String extractHost(String url) {
-        if (url == null) return null;
-        try {
-            String h = URI.create(url).getHost();
-            return h == null ? null : h.toLowerCase(Locale.ROOT);
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
-    }
-
     private static String normalizeUrl(String url) {
         if (url == null) return "";
         String u = url.trim().toLowerCase(Locale.ROOT);
@@ -281,12 +172,7 @@ public class SiteScoringService {
         return u;
     }
 
-    @PreDestroy
-    public void shutdown() {
-        subpageExecutor.shutdownNow();
-    }
-
     private record FrontierItem(WebNode parent, List<String> childUrls) {}
     private record ChildTask(WebNode parent, String url) {}
-    private record FetchedChildResult(WebNode parent, String url, PageFetcher.FetchedPage fetched) {}
+    private record FetchedChild(WebNode parent, String url, JsoupPageFetcher.FetchedPage fetched) {}
 }
