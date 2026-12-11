@@ -12,7 +12,7 @@ import util.KeywordLoader;
 
 /**
  * 01 Main ｜ 程式入口（命令列版）
- * 讀取搜尋條件與 keywords.txt，建立 SearchService，呼叫 search() 並在終端機顯示結果。
+ * 讀取搜尋條件與三個關鍵字檔（keywords.txt、keywords_zh_cn.txt、keywords_en.txt），建立 SearchService，呼叫 search() 並在終端機顯示結果。
  *
  * 用法：java -cp out Main "搜尋字詞" [max=10] [topK=max]
  * （網頁版請用 ./run.sh 啟動 server.WebServer）
@@ -40,18 +40,33 @@ public class Main {
             return;
         }
 
-        List<Keyword> keys = KeywordLoader.load(Path.of("keywords.txt"));
-        Path termFile = Path.of("search_terms.txt");
+        util.QueryLanguage lang = util.QueryLanguage.detect(query);
+        List<Keyword> keys = KeywordLoader.loadAll(server.WebServer.KEYWORD_FILES); // 三種語言 + 共用，全部參考
+        Path termFile = lang.topicFile();
         List<String> topic = Files.exists(termFile) ? KeywordLoader.loadTerms(termFile) : List.of();
+        service.OpenAIDomainClassifier classifier = server.WebServer.createDomainClassifier(config);
+        if (!topic.isEmpty() && classifier != null) {
+            service.OpenAIDomainClassifier.Result domain = classifier.classify(query);
+            if (domain != null) {
+                System.out.println("AI 判斷" + (domain.is3c() ? "屬於" : "不屬於") + " 3C：" + domain.reason());
+                if (domain.is3c()) topic = List.of();
+            }
+        }
         SearchService searchService = new SearchService(engine);
-        System.out.printf("搜尋「%s」（%s，關鍵字 %d 個）…%n%n",
-                SearchService.withTopicTerms(query, topic), engine.name(), keys.size());
+        System.out.printf("搜尋「%s」（%s，%s，關鍵字 %d 個）…%n%n",
+                SearchService.withTopicTerms(query, topic), engine.name(), lang.label(), keys.size());
 
-        List<WebPage> ranked = searchService.search(query, topic, keys, max, topK);
+        List<WebPage> ranked = searchService.search(query, topic, keys, max, topK, KeywordLoader.loadAllTopicTerms());
+        List<String> related = service.LcsSuggester.suggest(query, ranked);
+        if (!related.isEmpty()) System.out.println("相關搜尋：" + String.join("、", related) + "\n");
         for (int i = 0; i < ranked.size(); i++) {
             WebPage p = ranked.get(i);
-            System.out.printf("%2d. [%.1f 分]（原排名 #%d）%s%n    %s%n", i + 1, p.getScore(), p.getSearchRank(),
+            System.out.printf("%2d. [總分 %.1f = 本頁 %.1f + 子網頁加權 %.1f]（原排名 #%d）%s%n    %s%n", i + 1,
+                    p.getTotalScore(), p.getScore(), p.getTotalScore() - p.getScore(), p.getSearchRank(),
                     p.getName(), p.getUrl());
+            if (p.getTree() != null && !p.getTree().getChildren().isEmpty()) {
+                System.out.print(new model.WebTree(p.getTree()).toTreeString().indent(4));
+            }
             if (!p.matchesQuery()) System.out.println("    ※ 未提及搜尋字詞");
             if (!p.isFetched()) System.out.println("    ※ 無法抓取網頁（" + p.getFetchError() + "），以摘要計分");
             if (!p.getKeywords().isEmpty()) System.out.println("    關鍵字：" + p.getKeywords());

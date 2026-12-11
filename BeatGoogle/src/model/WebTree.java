@@ -24,7 +24,24 @@ public class WebTree {
 
     /** 從 root 開始後序走訪，為各節點計算自身分數與子樹累積分數 */
     public void calculateScores(List<Keyword> keys) {
-        if (root != null) postOrder(root, keys);
+        double[] ones = new double[64];
+        java.util.Arrays.fill(ones, 1);
+        calculateScores(keys, List.of(), ones);
+    }
+
+    /**
+     * 同上，但各層分數乘上 levelWeights（以根網頁為準，例如 [1, 1/100, 1/1000]：
+     * 根網頁總分 = 本頁 + 子網頁 × 1/100 + 孫網頁 × 1/1000）。
+     * 每個節點的 nodeScore = 本頁 + Σ 子節點 nodeScore × (下一層權重 / 這一層權重)。
+     * 每頁計分時 queryTerms（使用者搜尋字詞）受 5 : 1 上限限制。超過權重陣列的層數以 0 計。
+     */
+    public void calculateScores(List<Keyword> keys, List<String> queryTerms, double[] levelWeights) {
+        calculateScores(keys, queryTerms, List.of(), levelWeights);
+    }
+
+    /** 同上，topicTerms（主題詞）受 1 : 5 上限限制 */
+    public void calculateScores(List<Keyword> keys, List<String> queryTerms, List<String> topicTerms, double[] levelWeights) {
+        if (root != null) postOrder(root, 0, keys, queryTerms, topicTerms, levelWeights);
     }
 
     /** 由 root 開始，用 preorder 輸出樹狀內容 */
@@ -39,14 +56,17 @@ public class WebTree {
         return sb.toString();
     }
 
-    /** 先處理所有 child，再計分自身，回傳 nodeScore */
-    private double postOrder(WebNode node, List<Keyword> keys) {
+    /** 先處理所有 child，再計分自身：nodeScore = 本頁分數 + (下一層權重 / 這一層權重) × Σ 子節點 nodeScore */
+    private double postOrder(WebNode node, int depth, List<Keyword> keys, List<String> queryTerms,
+                             List<String> topicTerms, double[] w) {
         double childSum = 0;
         for (WebNode child : node.children) {
-            childSum += postOrder(child, keys);
+            childSum += postOrder(child, depth + 1, keys, queryTerms, topicTerms, w);
         }
-        node.webPage.calculateScore(keys);
-        node.nodeScore = node.webPage.getScore() + childSum;
+        node.webPage.calculateScore(keys, queryTerms, topicTerms);
+        double here = depth < w.length ? w[depth] : 0;
+        double next = depth + 1 < w.length ? w[depth + 1] : 0;
+        node.nodeScore = node.webPage.getScore() + (here == 0 ? 0 : next / here) * childSum;
         return node.nodeScore;
     }
 
