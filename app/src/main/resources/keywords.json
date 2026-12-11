@@ -4,6 +4,7 @@
     "zh_cn": ["手机", "3C资讯"],
     "en": ["cellphone", "tech"]
   },
+  "topicSynonyms": ["手機", "手机", "cellphone", "phone", "smartphone"],
   "keywords": [
     { "lang": "common", "category": "品牌產品", "name": "Apple", "weight": 3.0, "wordBoundary": true },
     { "lang": "common", "category": "品牌產品", "name": "iPhone", "weight": 3.0, "wordBoundary": true },

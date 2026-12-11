@@ -30,6 +30,7 @@ public class KeywordCatalog {
 
     private final Map<QueryLanguage, List<KeywordDefinition>> keywordsByLanguage;
     private final Map<QueryLanguage, List<String>> topicTermsByLanguage;
+    private final Set<String> topicCapTerms;
     private final Set<String> stopwords;
     private final SearchProperties properties;
 
@@ -37,6 +38,7 @@ public class KeywordCatalog {
         this.properties = properties;
         this.keywordsByLanguage = new EnumMap<>(QueryLanguage.class);
         this.topicTermsByLanguage = new EnumMap<>(QueryLanguage.class);
+        this.topicCapTerms = new HashSet<>();
         loadUnifiedCatalog(objectMapper);
         this.stopwords = loadStopwords();
     }
@@ -50,6 +52,16 @@ public class KeywordCatalog {
             for (QueryLanguage lang : QueryLanguage.values()) {
                 List<String> terms = rawTopics.getOrDefault(lang.jsonKey(), List.of());
                 topicTermsByLanguage.put(lang, List.copyOf(terms));
+                if (!terms.isEmpty() && terms.get(0) != null && !terms.get(0).isBlank()) {
+                    topicCapTerms.add(terms.get(0).trim().toLowerCase(Locale.ROOT));
+                }
+            }
+            if (catalog.topicSynonyms() != null) {
+                for (String syn : catalog.topicSynonyms()) {
+                    if (syn != null && !syn.isBlank()) {
+                        topicCapTerms.add(syn.trim().toLowerCase(Locale.ROOT));
+                    }
+                }
             }
 
             List<KeywordEntry> entries = catalog.keywords() == null ? List.of() : catalog.keywords();
@@ -131,6 +143,10 @@ public class KeywordCatalog {
         };
     }
 
+    public Set<String> getTopicCapTerms() {
+        return Collections.unmodifiableSet(topicCapTerms);
+    }
+
     public Set<String> getStopwords() {
         return stopwords;
     }
@@ -196,6 +212,7 @@ public class KeywordCatalog {
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record CatalogFile(
             Map<String, List<String>> topicTerms,
+            List<String> topicSynonyms,
             List<KeywordEntry> keywords
     ) {}
 

@@ -21,6 +21,8 @@ public record SearchProperties(
         double maxPositiveScore,
         double marketingDiscountStep,
         int queryToDefaultRatio,
+        int topicToQueryRatio,
+        int topicMinCount,
         int connectTimeoutMs,
         int readTimeoutMs,
         int derivedLimit,
@@ -46,6 +48,8 @@ public record SearchProperties(
         if (maxPositiveScore <= 0) maxPositiveScore = 250.0;
         if (marketingDiscountStep < 0 || marketingDiscountStep > 0.5) marketingDiscountStep = 0.15;
         if (queryToDefaultRatio <= 0) queryToDefaultRatio = 5;
+        if (topicToQueryRatio <= 0) topicToQueryRatio = 5;
+        if (topicMinCount <= 0) topicMinCount = 5;
         if (connectTimeoutMs <= 0) connectTimeoutMs = 3000;
         if (readTimeoutMs <= 0) readTimeoutMs = 5000;
         if (derivedLimit <= 0) derivedLimit = 6;
@@ -73,7 +77,7 @@ public record SearchProperties(
     ) {
         this(
                 maxResults, topK, countCap, 2, 3.0, userQueryWeight,
-                50.0, 250.0, 0.15, 5,
+                50.0, 250.0, 0.15, 5, 5, 5,
                 connectTimeoutMs, readTimeoutMs, derivedLimit,
                 8000, 2, 2.0 / 3.0, 3, 15.0,
                 3, List.of(subpageMaxCount > 0 ? subpageMaxCount : 2, 1, 1), 12, 0.5

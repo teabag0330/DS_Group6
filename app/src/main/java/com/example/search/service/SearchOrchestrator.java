@@ -85,6 +85,7 @@ public class SearchOrchestrator {
                 !aiResult.overallIs3c()
         );
         Set<String> queryTermSet = new LinkedHashSet<>(queryTerms);
+        Set<String> topicCapTerms = keywordCatalog.getTopicCapTerms();
 
         // Phase 2 & 3: Direct 3C search OR Progressive Degradation (手機 -> 3C -> 科技 -> 非科技)
         List<TierQuery> tierPlan = buildTierPlan(aiResult);
@@ -121,7 +122,9 @@ public class SearchOrchestrator {
                 List<CompletableFuture<ScoredCandidate>> futures = new ArrayList<>(newCandidates.size());
                 for (SearchCandidate candidate : newCandidates) {
                     futures.add(CompletableFuture.supplyAsync(() -> {
-                        WebTree tree = siteScoringService.buildAndScoreSite(candidate, keywords, queryTermSet);
+                        WebTree tree = siteScoringService.buildAndScoreSite(
+                                candidate, keywords, queryTermSet, topicCapTerms
+                        );
                         tree.setSourceTier(tier.tierName());
                         return new ScoredCandidate(normalizeUrl(candidate.url()), tree);
                     }, executor));

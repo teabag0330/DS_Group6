@@ -45,6 +45,15 @@ public class SiteScoringService {
             List<KeywordDefinition> keywords,
             Set<String> queryTermNames
     ) {
+        return buildAndScoreSite(candidate, keywords, queryTermNames, Set.of());
+    }
+
+    public WebTree buildAndScoreSite(
+            SearchCandidate candidate,
+            List<KeywordDefinition> keywords,
+            Set<String> queryTermNames,
+            Set<String> topicTermNames
+    ) {
         int maxDepth = properties.subpageMaxDepth();
         int maxPages = properties.maxPagesPerSite();
         int rootFanOut = properties.fanOutAtDepth(0);
@@ -67,6 +76,7 @@ public class SiteScoringService {
                 rootFetched.plainText(),
                 keywords,
                 queryTermNames,
+                topicTermNames,
                 0,
                 rootFetched.fetched(),
                 rootFetched.fetchError()
@@ -131,6 +141,7 @@ public class SiteScoringService {
                         childFetched.plainText(),
                         keywords,
                         queryTermNames,
+                        topicTermNames,
                         nextDepth,
                         childFetched.fetched(),
                         childFetched.fetchError()
@@ -157,11 +168,14 @@ public class SiteScoringService {
             String plainText,
             List<KeywordDefinition> keywords,
             Set<String> queryTermNames,
+            Set<String> topicTermNames,
             int depth,
             boolean fetched,
             String fetchError
     ) {
-        WordCounter.PageScoreSummary summary = wordCounter.scorePage(title, plainText, keywords, queryTermNames);
+        WordCounter.PageScoreSummary summary = wordCounter.scorePage(
+                title, plainText, keywords, queryTermNames, topicTermNames
+        );
         return new WebPageResult(
                 url,
                 title,

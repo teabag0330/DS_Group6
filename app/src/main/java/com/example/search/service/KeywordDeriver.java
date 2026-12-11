@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -67,9 +68,28 @@ public class KeywordDeriver {
         sorted.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
 
         int limit = properties.derivedLimit();
+        Set<String> seenLower = new LinkedHashSet<>();
         List<String> result = new ArrayList<>(limit);
-        for (int i = 0; i < Math.min(limit, sorted.size()); i++) {
-            result.add(display.get(sorted.get(i).getKey()));
+
+        // 1. Prioritize cross-site title LCS suggestions (from BeatGoogle's LcsSuggester)
+        for (String term : LcsSuggester.suggest(originalQuery, topTrees, limit)) {
+            String lower = term.toLowerCase(Locale.ROOT);
+            if (!stopwords.contains(lower) && seenLower.add(lower)) {
+                result.add(term);
+                if (result.size() >= limit) {
+                    return result;
+                }
+            }
+        }
+
+        // 2. Supplement with frequent body terms from top-ranked site trees
+        for (Map.Entry<String, Integer> entry : sorted) {
+            if (result.size() >= limit) {
+                break;
+            }
+            if (seenLower.add(entry.getKey())) {
+                result.add(display.get(entry.getKey()));
+            }
         }
         return result;
     }

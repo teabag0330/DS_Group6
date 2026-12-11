@@ -32,6 +32,8 @@ public class WordCounter {
     private final int titleCountCap;
     private final double titleMultiplier;
     private final int queryToDefaultRatio;
+    private final int topicToQueryRatio;
+    private final int topicMinCount;
     private final double maxKeywordScore;
     private final double maxPositiveScore;
     private final double marketingDiscountStep;
@@ -53,6 +55,8 @@ public class WordCounter {
         this.titleCountCap = properties.titleCountCap();
         this.titleMultiplier = properties.titleMultiplier();
         this.queryToDefaultRatio = properties.queryToDefaultRatio();
+        this.topicToQueryRatio = properties.topicToQueryRatio();
+        this.topicMinCount = properties.topicMinCount();
         this.maxKeywordScore = properties.maxKeywordScore();
         this.maxPositiveScore = properties.maxPositiveScore();
         this.marketingDiscountStep = properties.marketingDiscountStep();
@@ -72,6 +76,20 @@ public class WordCounter {
             List<KeywordDefinition> keywords,
             Set<String> queryTermNames
     ) {
+        return scorePage(title, plainText, keywords, queryTermNames, Set.of());
+    }
+
+    /**
+     * Scores a page with both the 1:5 topic-term cap (e.g., 手機/phone <= max(5, 5 * queryRawTotal))
+     * and the 5:1 user-query-term cap, plus positive soft cap and marketing discount.
+     */
+    public PageScoreSummary scorePage(
+            String title,
+            String plainText,
+            List<KeywordDefinition> keywords,
+            Set<String> queryTermNames,
+            Set<String> topicTermNames
+    ) {
         if ((plainText == null || plainText.isBlank()) && (title == null || title.isBlank())) {
             return new PageScoreSummary(List.of(), 0.0, 0.0, 0.0, 0, 0, 1.0, false, false);
         }
@@ -84,11 +102,17 @@ public class WordCounter {
         String safeTitle = title == null ? "" : title;
         String lowerTitle = safeTitle.toLowerCase(Locale.ROOT);
         Set<String> normalizedQueryTerms = normalizeSet(queryTermNames);
+        Set<String> normalizedTopicTerms = new LinkedHashSet<>();
+        for (String t : normalizeSet(topicTermNames)) {
+            if (!normalizedQueryTerms.contains(t)) {
+                normalizedTopicTerms.add(t);
+            }
+        }
 
         int[] rawBodyCounts = new int[keywords.size()];
         int[] cappedBodyCounts = new int[keywords.size()];
         int[] titleCounts = new int[keywords.size()];
-        int defaultPositiveTotal = 0;
+        int queryRawTotal = 0;
 
         for (int i = 0; i < keywords.size(); i++) {
             KeywordDefinition def = keywords.get(i);
@@ -96,6 +120,30 @@ public class WordCounter {
             cappedBodyCounts[i] = Math.min(rawBodyCounts[i], countCap);
             titleCounts[i] = Math.min(countOccurrences(safeTitle, lowerTitle, def), titleCountCap);
 
+            if (normalizedQueryTerms.contains(def.name().toLowerCase(Locale.ROOT))) {
+                queryRawTotal += rawBodyCounts[i];
+            }
+        }
+
+        // 1:5 topic-term cap: all positive topic synonyms share max(topicMinCount, topicToQueryRatio * queryRawTotal)
+        if (!normalizedTopicTerms.isEmpty()) {
+            long topicBudget = Math.max(topicMinCount, (long) topicToQueryRatio * queryRawTotal);
+            for (int i = 0; i < keywords.size(); i++) {
+                KeywordDefinition def = keywords.get(i);
+                if (cappedBodyCounts[i] <= 0 || def.weight() <= 0) {
+                    continue;
+                }
+                if (normalizedTopicTerms.contains(def.name().toLowerCase(Locale.ROOT))) {
+                    int allowed = (int) Math.min(cappedBodyCounts[i], topicBudget);
+                    topicBudget -= allowed;
+                    cappedBodyCounts[i] = allowed;
+                }
+            }
+        }
+
+        int defaultPositiveTotal = 0;
+        for (int i = 0; i < keywords.size(); i++) {
+            KeywordDefinition def = keywords.get(i);
             boolean isQueryTerm = normalizedQueryTerms.contains(def.name().toLowerCase(Locale.ROOT));
             if (!isQueryTerm && def.weight() > 0) {
                 defaultPositiveTotal += cappedBodyCounts[i];
