@@ -56,7 +56,7 @@ public class Main {
         System.out.printf("搜尋「%s」（%s，%s，關鍵字 %d 個）…%n%n",
                 SearchService.withTopicTerms(query, topic), engine.name(), lang.label(), keys.size());
 
-        List<WebPage> ranked = searchService.search(query, topic, keys, max, topK);
+        List<WebPage> ranked = searchService.search(query, topic, keys, max, topK, KeywordLoader.loadAllTopicTerms());
         List<String> related = service.LcsSuggester.suggest(query, ranked);
         if (!related.isEmpty()) System.out.println("相關搜尋：" + String.join("、", related) + "\n");
         for (int i = 0; i < ranked.size(); i++) {

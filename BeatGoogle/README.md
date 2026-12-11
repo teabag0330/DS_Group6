@@ -21,6 +21,7 @@
 | --- | --- |
 | `keywords.txt`、`keywords_zh_cn.txt`、`keywords_en.txt`、`keywords_common.txt` | 預設關鍵字與權重（繁中、簡中、英文、共用），每行 `關鍵字, 權重`，`#` 為註解 |
 | `search_terms.txt`、`search_terms_zh_cn.txt`、`search_terms_en.txt` | 依使用者輸入語言加在查詢前面的主題詞 |
+| `topic_synonyms.txt` | 主題詞的同義詞，計分時與主題詞一起受 1 : 5 上限限制 |
 | `domain_prompt.txt` | AI 3C 判斷的角色與規則 |
 
 以上檔案修改後不用重啟，下一次搜尋就會套用。

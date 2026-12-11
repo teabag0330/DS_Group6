@@ -27,6 +27,8 @@ public class SelfTest {
         testDomainReply();
         testSubpageCrawl();
         testLcsSuggester();
+        testTopicCap();
+        testTopicCapAllLanguages();
         testTopicTerms();
         testQueryMatchFirst();
         System.out.println("\n全部通過（" + passed + " 項檢查）");
@@ -244,8 +246,8 @@ public class SelfTest {
 
         // 推薦：標題兩兩 LCS，至少 2 個網站，不含使用者輸入
         List<String> titles = List.of("台北101觀景台門票優惠", "台北101跨年煙火時間", "101觀景台夜景攻略",
-                "2026跨年煙火懶人包", "觀景台門票怎麼買", "台北101觀景台 - 某網站");
-        List<String> hosts = List.of("a.com", "b.com", "c.com", "d.com", "e.com", "a.com");
+                "2026跨年煙火懶人包", "觀景台門票怎麼買", "台北101觀景台 - 某網站", "跨年煙火交通管制");
+        List<String> hosts = List.of("a.com", "b.com", "c.com", "d.com", "e.com", "a.com", "f.com");
         List<String> rel = service.LcsSuggester.suggest("台北101", titles, hosts);
         check(rel.contains("觀景台") && rel.contains("跨年煙火"), "推薦觀景台、跨年煙火：" + rel);
         check(rel.stream().noneMatch(t -> "台北101".contains(t)), "推薦詞不含使用者輸入的片段：" + rel);
@@ -256,6 +258,39 @@ public class SelfTest {
                 List.of("iPhone battery test", "phone battery test", "Galaxy battery life"), List.of("a.com", "b.com", "c.com"));
         check(en.stream().noneMatch(t -> t.equals("phone") || t.startsWith("phon")) && en.contains("battery"),
                 "英文以完整單字推薦：" + en);
+    }
+
+    static void testTopicCap() {
+        // 主題詞「手機」最多計 max(5, 5 × 搜尋字詞次數)
+        List<Keyword> keys = List.of(new Keyword("手機", 1), new Keyword("海溝", 2));
+        WebPage a = new WebPage("u", "n", "", page("海溝 " + "手機 ".repeat(20)));
+        a.calculateScore(keys, List.of("海溝"), List.of("手機"));
+        Keyword phone = a.getKeywords().toList().stream().filter(k -> k.getName().equals("手機")).findFirst().orElseThrow();
+        check(phone.getCount() == 5 && a.toJson(1).contains("\"capType\":\"topic\""), "搜尋字詞 1 次 → 手機最多計 5 次：" + phone.getCount());
+
+        WebPage b = new WebPage("u", "n", "", page("海溝 海溝 " + "手機 ".repeat(20)));
+        b.calculateScore(keys, List.of("海溝"), List.of("手機"));
+        Keyword phone2 = b.getKeywords().toList().stream().filter(k -> k.getName().equals("手機")).findFirst().orElseThrow();
+        check(phone2.getCount() == 10, "搜尋字詞 2 次 → 手機最多計 10 次：" + phone2.getCount());
+
+        WebPage c = new WebPage("u", "n", "", page("手機 ".repeat(20)));
+        c.calculateScore(keys, List.of("海溝"), List.of("手機"));
+        check(c.getScore() == 5, "沒有搜尋字詞時至少保留 5 次：" + c.getScore());
+
+        WebPage d = new WebPage("u", "n", "", page("手機 ".repeat(20)));
+        d.calculateScore(keys, List.of("手機"), List.of("手機"));
+        check(!d.toJson(1).contains("\"capType\":\"topic\""), "使用者自己搜尋「手機」時不受主題詞上限限制");
+    }
+
+    static void testTopicCapAllLanguages() {
+        List<String> capped = KeywordLoader.loadAllTopicTerms();
+        check(capped.containsAll(List.of("手機", "手机", "cellphone", "phone", "smartphone")), "繁中、簡中、英文的手機都受 1:5 限制：" + capped);
+        // 三種寫法合計共用同一個上限：搜尋字詞 1 次 → 手機類合計最多 5 次
+        List<Keyword> keys = List.of(new Keyword("手機", 1), new Keyword("手机", 1), new Keyword("phone", 1), new Keyword("海溝", 2));
+        WebPage p = new WebPage("u", "n", "", page("海溝 " + "手機 ".repeat(4) + "手机 ".repeat(4) + "phone ".repeat(4)));
+        p.calculateScore(keys, List.of("海溝"), capped);
+        int phones = p.getKeywords().toList().stream().filter(k -> !k.getName().equals("海溝")).mapToInt(Keyword::getCount).sum();
+        check(phones == 5, "三種寫法合計最多 5 次：" + phones);
     }
 
     static void testTopicTerms() {

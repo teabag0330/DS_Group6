@@ -36,6 +36,9 @@ public enum QueryLanguage {
     public String label() { return label; }
     public Path file() { return file; }
     /** 該語言的搜尋主題詞檔（例如英文用 search_terms_en.txt 的 cellphone）；不存在時改用繁中的 search_terms.txt */
+    /** 該語言自己的主題詞檔（不改用繁中檔） */
+    public Path ownTopicFile() { return topicFile; }
+
     public Path topicFile() {
         return java.nio.file.Files.exists(topicFile) ? topicFile : ZH_TW.topicFile;
     }

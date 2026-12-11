@@ -231,7 +231,7 @@ public class WebServer {
             long t0 = System.currentTimeMillis();
             List<WebPage> pages;
             try {
-                pages = searchService.search(q, topic, keys, max, topK);
+                pages = searchService.search(q, topic, keys, max, topK, KeywordLoader.loadAllTopicTerms());
             } catch (IOException e) {
                 sendError(ex, 502, "搜尋服務暫時無法使用：" + e.getMessage());
                 return;

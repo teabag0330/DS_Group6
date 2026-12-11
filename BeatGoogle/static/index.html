@@ -375,13 +375,15 @@
             for (const k of kws.slice(0, 12)) {
                 const chip = document.createElement("span");
                 chip.className = "chip" + (isQuery(k) ? " query" : k.score < 0 ? " neg" : "");
-                const capped = k.found > k.count;   // 搜尋字詞超過 5 : 1 上限
+                const capped = k.found > k.count;   // 超過上限（搜尋字詞 5:1 或主題詞 1:5）
                 const t = k.titleCount || 0;         // 標題出現次數
                 chip.textContent = (capped ? `${k.name} ×${k.count}（出現 ${k.found}）` : `${k.name} ×${k.count}`)
                     + (t > 0 ? `｜標題 ×${t}` : "");
                 const bodyScore = k.count * k.weight;
                 chip.title = (capped
-                    ? `內文出現 ${k.found} 次，但搜尋字詞最多計預設關鍵字次數的 5 倍，只計 ${k.count} 次 × 權重 ${fmt(k.weight)} = ${fmt(bodyScore)}`
+                    ? `內文出現 ${k.found} 次，但${k.capType === "topic"
+                        ? "主題詞最多計搜尋字詞次數的 5 倍（至少 5 次）"
+                        : "搜尋字詞最多計預設關鍵字次數的 5 倍"}，只計 ${k.count} 次 × 權重 ${fmt(k.weight)} = ${fmt(bodyScore)}`
                     : `內文出現 ${k.count} 次 × 權重 ${fmt(k.weight)} = ${fmt(bodyScore)}`)
                     + (t > 0 ? `\n標題出現 ${t} 次 × 權重 ${fmt(k.weight)} × ${TITLE_MULTIPLIER} = ${fmt(k.score - bodyScore)}` : "");
                 chips.append(chip);

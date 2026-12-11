@@ -36,7 +36,12 @@ public class WebTree {
      * 每頁計分時 queryTerms（使用者搜尋字詞）受 5 : 1 上限限制。超過權重陣列的層數以 0 計。
      */
     public void calculateScores(List<Keyword> keys, List<String> queryTerms, double[] levelWeights) {
-        if (root != null) postOrder(root, 0, keys, queryTerms, levelWeights);
+        calculateScores(keys, queryTerms, List.of(), levelWeights);
+    }
+
+    /** 同上，topicTerms（主題詞）受 1 : 5 上限限制 */
+    public void calculateScores(List<Keyword> keys, List<String> queryTerms, List<String> topicTerms, double[] levelWeights) {
+        if (root != null) postOrder(root, 0, keys, queryTerms, topicTerms, levelWeights);
     }
 
     /** 由 root 開始，用 preorder 輸出樹狀內容 */
@@ -52,12 +57,13 @@ public class WebTree {
     }
 
     /** 先處理所有 child，再計分自身：nodeScore = 本頁分數 + (下一層權重 / 這一層權重) × Σ 子節點 nodeScore */
-    private double postOrder(WebNode node, int depth, List<Keyword> keys, List<String> queryTerms, double[] w) {
+    private double postOrder(WebNode node, int depth, List<Keyword> keys, List<String> queryTerms,
+                             List<String> topicTerms, double[] w) {
         double childSum = 0;
         for (WebNode child : node.children) {
-            childSum += postOrder(child, depth + 1, keys, queryTerms, w);
+            childSum += postOrder(child, depth + 1, keys, queryTerms, topicTerms, w);
         }
-        node.webPage.calculateScore(keys, queryTerms);
+        node.webPage.calculateScore(keys, queryTerms, topicTerms);
         double here = depth < w.length ? w[depth] : 0;
         double next = depth + 1 < w.length ? w[depth + 1] : 0;
         node.nodeScore = node.webPage.getScore() + (here == 0 ? 0 : next / here) * childSum;

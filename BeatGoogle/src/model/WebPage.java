@@ -20,6 +20,13 @@ public class WebPage {
      */
     public static final int QUERY_TO_DEFAULT_RATIO = 5;
 
+    /**
+     * 主題詞（例如「手機」，來自 search_terms*.txt）的計分次數上限：
+     * 最多為「使用者搜尋字詞出現總次數」的 5 倍（1 : 5），但至少保留 TOPIC_MIN_COUNT 次。
+     */
+    public static final int TOPIC_TO_QUERY_RATIO = 5;
+    public static final int TOPIC_MIN_COUNT = 5;
+
     /** 標題加權倍數：關鍵字在標題每出現 1 次，另外加「權重 × TITLE_MULTIPLIER」分（內文照常計分） */
     public static final double TITLE_MULTIPLIER = 3;
 
@@ -33,7 +40,8 @@ public class WebPage {
     private int searchRank;     // 在原搜尋引擎中的名次（1 起算），同分時用來決定先後
     private String fetchError;  // 抓取失敗原因；null 表示成功或尚未抓取
     private boolean matchesQuery; // 是否提到使用者的搜尋字詞（只用於前端標示，不影響排序）
-    private Map<String, Integer> foundCounts = new HashMap<>(); // 被 5 : 1 上限截掉的搜尋字詞：實際出現次數
+    private Map<String, Integer> foundCounts = new HashMap<>(); // 被上限截掉的關鍵字：實際出現次數
+    private Map<String, String> capTypes = new HashMap<>();      // 被截掉的原因："query"（搜尋字詞 5:1）或 "topic"（主題詞 1:5）
     private Map<String, Integer> titleCounts = new HashMap<>(); // 各關鍵字在標題出現的次數
     private double titleScore;  // 標題加權的分數
     private WebNode tree;       // 子網頁樹（根節點就是自己）；null 表示沒有爬子網頁
@@ -62,6 +70,15 @@ public class WebPage {
      * 全部搜尋字詞合計最多計 QUERY_TO_DEFAULT_RATIO × 預設關鍵字出現總次數，依搜尋字詞順序分配，超過的不加權。
      */
     public void calculateScore(List<Keyword> keys, List<String> queryTerms) {
+        calculateScore(keys, queryTerms, List.of());
+    }
+
+    /**
+     * 同上，另外 topicTerms（主題詞，例如「手機」）合計最多計
+     * max(TOPIC_MIN_COUNT, TOPIC_TO_QUERY_RATIO × 使用者搜尋字詞出現次數) 次，超過的不加權。
+     * 使用者自己搜尋的詞即使也是主題詞，仍當作搜尋字詞處理。
+     */
+    public void calculateScore(List<Keyword> keys, List<String> queryTerms, List<String> topicTerms) {
         if (!counter.isLoaded()) {
             try {
                 counter.load();
@@ -77,22 +94,47 @@ public class WebPage {
         String fallbackText = counter.isLoaded() ? null : WordCounter.toPlainText(name + " " + snippet);
         java.util.Set<String> queryNames = new java.util.HashSet<>();
         for (String t : queryTerms) queryNames.add(t.toLowerCase(Locale.ROOT));
+        java.util.Set<String> topicNames = new java.util.HashSet<>();
+        for (String t : topicTerms) {
+            String n = t.toLowerCase(Locale.ROOT);
+            if (!queryNames.contains(n)) topicNames.add(n);
+        }
 
-        // 先數每個關鍵字的出現次數，並算出預設關鍵字（正權重）的總次數
+        // 1. 先數每個關鍵字的出現次數，以及使用者搜尋字詞的總次數
         int[] counts = new int[keys.size()];
-        int defaultTotal = 0;
+        int queryTotal = 0;
         for (int i = 0; i < keys.size(); i++) {
             Keyword k = keys.get(i);
             counts[i] = fallbackText == null ? counter.count(k.getName()) : WordCounter.countIn(fallbackText, k.getName());
-            if (!queryNames.contains(k.getName().toLowerCase(Locale.ROOT)) && k.getWeight() > 0) {
-                defaultTotal += counts[i];
+            if (queryNames.contains(k.getName().toLowerCase(Locale.ROOT))) queryTotal += counts[i];
+        }
+
+        // 2. 主題詞（手機）最多計 max(5, 5 × 搜尋字詞次數)；正權重才限制
+        int[] used = counts.clone();
+        Map<String, Integer> found = new HashMap<>();
+        Map<String, String> capType = new HashMap<>();
+        long topicBudget = Math.max(TOPIC_MIN_COUNT, (long) TOPIC_TO_QUERY_RATIO * queryTotal);
+        for (int i = 0; i < keys.size(); i++) {
+            Keyword k = keys.get(i);
+            if (counts[i] <= 0 || k.getWeight() <= 0 || !topicNames.contains(k.getName().toLowerCase(Locale.ROOT))) continue;
+            used[i] = (int) Math.min(counts[i], topicBudget);
+            topicBudget -= used[i];
+            if (used[i] < counts[i]) {
+                found.put(k.getName(), counts[i]);
+                capType.put(k.getName(), "topic");
             }
         }
 
-        // 使用者搜尋字詞最多計 5 × 預設關鍵字次數，超過的部分不加權
+        // 3. 預設關鍵字（正權重，主題詞以限制後的次數計）的總次數
+        int defaultTotal = 0;
+        for (int i = 0; i < keys.size(); i++) {
+            Keyword k = keys.get(i);
+            if (!queryNames.contains(k.getName().toLowerCase(Locale.ROOT)) && k.getWeight() > 0) defaultTotal += used[i];
+        }
+
+        // 4. 使用者搜尋字詞最多計 5 × 預設關鍵字次數，超過的部分不加權
         long budget = (long) QUERY_TO_DEFAULT_RATIO * defaultTotal;
         KeywordList list = new KeywordList();
-        Map<String, Integer> found = new HashMap<>();
         Map<String, Integer> inTitle = new HashMap<>();
         String titleText = WordCounter.toPlainText(name == null ? "" : name);
         double tScore = 0;
@@ -109,16 +151,20 @@ public class WebPage {
             }
 
             if (c <= 0) continue;
-            int used = c;
+            int u = used[i];
             if (queryNames.contains(k.getName().toLowerCase(Locale.ROOT))) {
-                used = (int) Math.min(c, budget);
-                budget -= used;
-                if (used < c) found.put(k.getName(), c);
+                u = (int) Math.min(c, budget);
+                budget -= u;
+                if (u < c) {
+                    found.put(k.getName(), c);
+                    capType.put(k.getName(), "query");
+                }
             }
-            list.add(new Keyword(k.getName(), used, k.getWeight()));
+            list.add(new Keyword(k.getName(), u, k.getWeight()));
         }
         keywords = list;
         foundCounts = found;
+        capTypes = capType;
         titleCounts = inTitle;
         titleScore = tScore;
         score = list.outputScore() + tScore;
@@ -198,6 +244,7 @@ public class WebPage {
             sb.append("{\"name\":").append(Json.quote(k.getName()))
                     .append(",\"count\":").append(k.getCount())
                     .append(",\"found\":").append(foundCounts.getOrDefault(k.getName(), k.getCount()))
+                    .append(",\"capType\":").append(Json.quote(capTypes.get(k.getName())))
                     .append(",\"titleCount\":").append(titleCounts.getOrDefault(k.getName(), 0))
                     .append(",\"weight\":").append(Json.number(k.getWeight()))
                     .append(",\"score\":").append(Json.number(

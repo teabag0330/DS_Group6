@@ -82,6 +82,30 @@ public final class KeywordLoader {
         return keys;
     }
 
+    /** 主題詞的同義詞檔：只用於 1 : 5 上限，不加進搜尋查詢 */
+    public static final Path TOPIC_SYNONYM_FILE = Path.of("topic_synonyms.txt");
+
+    /**
+     * 受 1 : 5 上限限制的主題詞：三種語言的 search_terms*.txt（手機、手机、cellphone）
+     * 加上 topic_synonyms.txt（phone、smartphone）；讀不到的檔案略過。
+     */
+    public static List<String> loadAllTopicTerms() {
+        List<Path> files = new ArrayList<>();
+        for (QueryLanguage l : QueryLanguage.values()) files.add(l.ownTopicFile());
+        files.add(TOPIC_SYNONYM_FILE);
+        List<String> all = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Path f : files) {
+            if (!Files.exists(f)) continue;
+            try {
+                for (String t : loadTerms(f)) if (seen.add(t.toLowerCase(Locale.ROOT))) all.add(t);
+            } catch (IOException e) {
+                System.err.println("[keywords] 無法讀取 " + f + "：" + e.getMessage());
+            }
+        }
+        return all;
+    }
+
     /** 讀取一行一個詞的清單（search_terms.txt）；忽略註解、空白行與重複 */
     public static List<String> loadTerms(Path file) throws IOException {
         List<String> terms = new ArrayList<>();

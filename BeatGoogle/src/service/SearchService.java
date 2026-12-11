@@ -85,6 +85,16 @@ public class SearchService {
      */
     public List<WebPage> search(String query, List<String> topicTerms, List<Keyword> keys, int maxResults, int topK)
             throws IOException, InterruptedException {
+        return search(query, topicTerms, keys, maxResults, topK, List.of());
+    }
+
+    /**
+     * 同上；cappedTopicTerms 為計分時受 1 : 5 上限限制的主題詞（三種語言的 search_terms*.txt，例如「手機」），
+     * 不論這次搜尋有沒有加主題詞都會限制。
+     */
+    public List<WebPage> search(String query, List<String> topicTerms, List<Keyword> keys, int maxResults, int topK,
+                                List<String> cappedTopicTerms)
+            throws IOException, InterruptedException {
         // 0. 使用者的搜尋字詞也當作關鍵字計分
         List<String> terms = queryTerms(query);
         List<Keyword> allKeys = new ArrayList<>(keys);
@@ -110,10 +120,10 @@ public class SearchService {
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
             for (WebPage page : pages) {
                 pool.submit(() -> {
-                    page.calculateScore(allKeys, terms);
+                    page.calculateScore(allKeys, terms, cappedTopicTerms);
                     if (crawlSubpages && page.isFetched()) {
                         WebNode root = SiteCrawler.crawl(page, hints);
-                        new WebTree(root).calculateScores(allKeys, terms, SiteCrawler.LEVEL_WEIGHTS);
+                        new WebTree(root).calculateScores(allKeys, terms, cappedTopicTerms, SiteCrawler.LEVEL_WEIGHTS);
                         page.setTree(root);
                     }
                     page.markQueryMatch(terms);
