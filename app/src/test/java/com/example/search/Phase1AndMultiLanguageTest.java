@@ -18,10 +18,11 @@ class Phase1AndMultiLanguageTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final SearchProperties props = new SearchProperties(
-            10, 10, 10, 3, 3000, 5000, 6, 8.0,
-            250, 2, 2.0 / 3.0, 3, 5.0,
-            3, List.of(3, 2, 1), 12, 0.5,
-            3.0, 2, 5, 50.0, 60.0
+            10, 10, 10, 2, 3.0, 8.0,
+            50.0, 250.0, 0.15, 5,
+            3000, 5000, 6,
+            250, 2, 2.0 / 3.0, 3, 15.0,
+            3, List.of(3, 2, 1), 12, 0.5
     );
 
     @Test

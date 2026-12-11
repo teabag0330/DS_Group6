@@ -10,18 +10,17 @@ import java.util.List;
 public class WebTree {
     public record ScoreBreakdown(
             double treeScore,
-            double default3cScore,
-            double finalScore,
+            double hardware3cScore,
+            double marketingDiscount,
+            int negativeDistinctCount,
             boolean queryCapTriggered,
-            boolean scoreCapTriggered,
-            String sourceTier,
-            String publishedDate
+            boolean positiveCapTriggered,
+            String sourceTier
     ) {}
 
     private final WebNode root;
     private int searchRank;
     private String sourceTier = "DIRECT_3C";
-    private String publishedDate;
     private double finalScore;
     private ScoreBreakdown scoreBreakdown;
 
@@ -35,8 +34,6 @@ public class WebTree {
     public void setSearchRank(int searchRank) { this.searchRank = searchRank; }
     public String getSourceTier() { return sourceTier; }
     public void setSourceTier(String sourceTier) { this.sourceTier = sourceTier; }
-    public String getPublishedDate() { return publishedDate; }
-    public void setPublishedDate(String publishedDate) { this.publishedDate = publishedDate; }
     public double getFinalScore() { return finalScore; }
     public void setFinalScore(double finalScore) { this.finalScore = finalScore; }
     public ScoreBreakdown getScoreBreakdown() { return scoreBreakdown; }
@@ -75,21 +72,6 @@ public class WebTree {
         return root == null ? 0.0 : root.getNodeScore();
     }
 
-    /** Sum of default 3C positive keyword scores across root and subpages (without depth decay bias). */
-    public double getTotalDefault3cScore() {
-        return sumDefault3c(root);
-    }
-
-    private double sumDefault3c(WebNode node) {
-        if (node == null) return 0.0;
-        double sum = node.getPage().default3cScore();
-        for (WebNode child : node.getChildren()) {
-            sum += sumDefault3c(child);
-        }
-        return sum;
-    }
-
-    /** Pre-order traversal collecting all plain texts in this site tree for related keyword derivation. */
     public String collectAllPlainText() {
         StringBuilder sb = new StringBuilder();
         appendPreOrderText(root, sb);
@@ -138,13 +120,13 @@ public class WebTree {
         return checkFlag(root, true);
     }
 
-    public boolean anyScoreCapTriggered() {
+    public boolean anyPositiveCapTriggered() {
         return checkFlag(root, false);
     }
 
     private boolean checkFlag(WebNode node, boolean queryCap) {
         if (node == null) return false;
-        if (queryCap ? node.getPage().queryCapTriggered() : node.getPage().scoreCapTriggered()) {
+        if (queryCap ? node.getPage().queryCapTriggered() : node.getPage().positiveCapTriggered()) {
             return true;
         }
         for (WebNode child : node.getChildren()) {

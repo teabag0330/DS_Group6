@@ -59,7 +59,6 @@ public class SiteScoringService {
         String resolvedTitle = rootFetched.title() == null || rootFetched.title().isBlank()
                 ? candidate.title()
                 : rootFetched.title();
-        String resolvedDate = firstNonBlank(candidate.publishedDate(), rootFetched.publishedDate());
 
         WebPageResult rootResult = scoreSinglePage(
                 candidate.url(),
@@ -70,8 +69,7 @@ public class SiteScoringService {
                 queryTermNames,
                 0,
                 rootFetched.fetched(),
-                rootFetched.fetchError(),
-                resolvedDate
+                rootFetched.fetchError()
         );
         WebNode rootNode = new WebNode(rootResult);
 
@@ -123,9 +121,6 @@ public class SiteScoringService {
                 if (childFetched.plainText() == null || childFetched.plainText().isBlank()) {
                     continue;
                 }
-                if (resolvedDate == null && childFetched.publishedDate() != null && !childFetched.publishedDate().isBlank()) {
-                    resolvedDate = childFetched.publishedDate();
-                }
                 String childTitle = childFetched.title() == null || childFetched.title().isBlank()
                         ? res.url()
                         : childFetched.title();
@@ -138,8 +133,7 @@ public class SiteScoringService {
                         queryTermNames,
                         nextDepth,
                         childFetched.fetched(),
-                        childFetched.fetchError(),
-                        childFetched.publishedDate()
+                        childFetched.fetchError()
                 );
                 WebNode childNode = new WebNode(childResult);
                 res.parent().addChild(childNode);
@@ -152,7 +146,6 @@ public class SiteScoringService {
 
         WebTree tree = new WebTree(rootNode);
         tree.setSearchRank(candidate.searchRank());
-        tree.setPublishedDate(resolvedDate);
         tree.calculatePostOrderScore(properties.depthDecay());
         return tree;
     }
@@ -166,8 +159,7 @@ public class SiteScoringService {
             Set<String> queryTermNames,
             int depth,
             boolean fetched,
-            String fetchError,
-            String publishedDate
+            String fetchError
     ) {
         WordCounter.PageScoreSummary summary = wordCounter.scorePage(title, plainText, keywords, queryTermNames);
         return new WebPageResult(
@@ -180,17 +172,13 @@ public class SiteScoringService {
                 depth,
                 fetched,
                 fetchError,
-                publishedDate,
                 summary.titleScore(),
-                summary.default3cScore(),
-                summary.default3cDistinctCount(),
                 summary.hardware3cScore(),
                 summary.hardware3cDistinctCount(),
-                summary.positiveCount(),
-                summary.negativeCount(),
+                summary.negativeDistinctCount(),
+                summary.marketingDiscount(),
                 summary.queryCapTriggered(),
-                summary.scoreCapTriggered(),
-                summary.matchedQueryTerms()
+                summary.positiveCapTriggered()
         );
     }
 
@@ -203,12 +191,6 @@ public class SiteScoringService {
             u = u.substring(0, u.length() - 1);
         }
         return u;
-    }
-
-    private static String firstNonBlank(String primary, String secondary) {
-        if (primary != null && !primary.isBlank()) return primary.trim();
-        if (secondary != null && !secondary.isBlank()) return secondary.trim();
-        return null;
     }
 
     @PreDestroy

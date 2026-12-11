@@ -73,25 +73,34 @@ class WordCounterAndJsoupTest {
     }
 
     @Test
-    void enforcesFiveToOneQueryToDefaultCapTitleCapAndScoreCaps() {
+    void enforcesFiveToOneCapAndMarketingDiscountBeatsListicleSpam() {
         List<KeywordDefinition> keys = List.of(
-                new KeywordDefinition("使用者查詢", "筆電", 8.0, false),
-                new KeywordDefinition("使用者查詢", "開箱", 8.0, false),
-                new KeywordDefinition("關注面向", "散熱", 5.0, false)
+                new KeywordDefinition("關注面向", "散熱", 5.0, false),
+                new KeywordDefinition("關注面向", "續航", 5.0, false),
+                new KeywordDefinition("關注面向", "處理器", 5.0, false),
+                new KeywordDefinition("關注面向", "顯示卡", 5.0, false),
+                new KeywordDefinition("關注面向", "記憶體", 5.0, false),
+                new KeywordDefinition("關注面向", "色域", 5.0, false),
+                new KeywordDefinition("真實心得", "心得", 5.0, false),
+                new KeywordDefinition("農場導購", "排行榜", -5.0, false),
+                new KeywordDefinition("農場導購", "好物推薦", -6.0, false),
+                new KeywordDefinition("交易引導", "酷澎", -5.0, false),
+                new KeywordDefinition("交易引導", "momo購物", -5.0, false)
         );
-        // 1 default keyword hit ("散熱") -> query budget = 5 * 1 = 5 body hits total;
-        // "筆電" raw 5 body + 1 title*3 = 64 -> capped to maxKeywordScore 50.0;
-        // "開箱" gets 0 body budget + 2 capped title*3 = 48 -> capped by remaining maxInputScore (60 - 50 = 10.0)
-        WordCounter.PageScoreSummary summary = wordCounter.scorePage(
-                "筆電 開箱 開箱 開箱",
-                "筆電 ".repeat(8) + "開箱 散熱",
-                keys,
-                Set.of("筆電", "開箱")
-        );
-        assertThat(summary.queryCapTriggered()).isTrue();
-        assertThat(summary.scoreCapTriggered()).isTrue();
-        // 筆電(50) + 開箱(10) + 散熱(5) = 65.0
-        assertThat(summary.pageScore()).isCloseTo(65.0, within(1e-6));
+
+        // Listicle hits 6 positive keywords * 10 = 300 (>250 soft cap -> 255), PLUS 4 marketing terms
+        String listicleText = ("散熱 續航 處理器 顯示卡 記憶體 色域 ").repeat(10)
+                + "排行榜 好物推薦 酷澎 momo購物";
+        WordCounter.PageScoreSummary listicle = wordCounter.scorePage("筆電排行榜", listicleText, keys, Set.of());
+
+        // Clean honest review hits 4 positive keywords * 10 = 200 and ZERO marketing terms
+        String cleanReviewText = ("散熱 續航 處理器 心得 ").repeat(10);
+        WordCounter.PageScoreSummary cleanReview = wordCounter.scorePage("筆電使用心得", cleanReviewText, keys, Set.of());
+
+        assertThat(listicle.positiveCapTriggered()).isTrue();
+        assertThat(listicle.marketingDiscount()).isCloseTo(0.40, within(1e-6));
+        assertThat(cleanReview.marketingDiscount()).isEqualTo(1.0);
+        assertThat(cleanReview.pageScore()).isGreaterThan(listicle.pageScore());
     }
 
     @Test
@@ -112,7 +121,6 @@ class WordCounterAndJsoupTest {
                 Set.of()
         );
 
-        // Depth 0..3 only (L4 excluded by maxDepth=3): 8*1 + 8*0.5 + 8*0.25 + 8*0.125 = 15.0
         assertThat(tree.getAllSubpageNodes()).hasSize(3);
         assertThat(tree.getAllSubpageNodes()).extracting(n -> n.getDepth()).containsExactly(1, 2, 3);
         assertThat(tree.getTotalScore()).isCloseTo(15.0, within(1e-6));

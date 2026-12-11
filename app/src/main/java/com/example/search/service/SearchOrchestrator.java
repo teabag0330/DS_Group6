@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * Main orchestrator:
  * Phase 1 (Language detection + Gemini Flash-Lite + LCS + timeout fallback)
- * -> Phase 2/3 (Direct 3C search or Progressive Degradation: 手機 -> 3C -> 科技 -> 非科技, with 3-layer WebTree scoring)
+ * -> Phase 2/3 (Direct 3C or Progressive Degradation: 手機 -> 3C -> 科技 -> 非科技, with 3-layer WebTree scoring)
  * -> Phase 4 (MaxHeap Top-K + derived keywords + DebugTrace).
  */
 @Service
@@ -74,7 +74,7 @@ public class SearchOrchestrator {
                 ? properties.topK()
                 : Math.max(1, Math.min(requestedTopK, 20));
 
-        // Phase 1: Language detection, Gemini Flash-Lite segmentation & 3C classification
+        // Phase 1: Language detection & Gemini Flash-Lite preprocessing
         QueryPreprocessResult aiResult = geminiQueryService.preprocess(query);
         long t1 = System.nanoTime();
 
@@ -109,11 +109,10 @@ public class SearchOrchestrator {
                     continue;
                 }
                 rankCounter++;
-                int rank = rankCounter;
-                SearchCandidate sc = new SearchCandidate(c.title(), c.url(), c.snippet(), rank, c.publishedDate());
+                SearchCandidate sc = new SearchCandidate(c.title(), c.url(), c.snippet(), rankCounter, c.publishedDate());
                 newCandidates.add(sc);
                 allCandidateSnapshots.add(new SearchResponse.CandidateSnapshot(
-                        rank, tier.tierName(), c.title(), c.url(), c.publishedDate()
+                        rankCounter, tier.tierName(), c.title(), c.url()
                 ));
             }
 
@@ -168,29 +167,12 @@ public class SearchOrchestrator {
                 finalUsedQuery,
                 aiResult.terms(),
                 aiResult.overallIs3c(),
-                aiResult.addedImplicitTopic(),
-                aiResult.implicitTopicTerm(),
                 aiResult.lcsScore(),
                 aiResult.retryCount(),
                 aiResult.elapsedMs(),
                 aiResult.status(),
                 aiResult.model(),
                 aiResult.errorDetail()
-        );
-
-        SearchResponse.ScoringConfigSnapshot configSnapshot = new SearchResponse.ScoringConfigSnapshot(
-                properties.countCap(),
-                properties.titleCountCap(),
-                properties.titleMultiplier(),
-                properties.queryToDefaultRatio(),
-                properties.maxKeywordScore(),
-                properties.maxInputScore(),
-                properties.subpageMaxDepth(),
-                properties.subpageFanOut(),
-                properties.maxPagesPerSite(),
-                properties.depthDecay(),
-                properties.min3cResults(),
-                properties.min3cScore()
         );
 
         SearchResponse.DebugTrace debugTrace = new SearchResponse.DebugTrace(
@@ -203,7 +185,6 @@ public class SearchOrchestrator {
                 keywords.size(),
                 List.copyOf(queryTermSet),
                 degradationSteps,
-                configSnapshot,
                 allCandidateSnapshots
         );
 
@@ -219,8 +200,6 @@ public class SearchOrchestrator {
             return List.of(new TierQuery("DIRECT_3C", joined));
         }
 
-        // For non-3C queries, use Gemini's homonym focusTerm (e.g. "馬里亞納" in "馬里亞納海溝") if provided;
-        // otherwise keep the full query so unrelated queries (e.g. "台北牛肉麵推薦") degrade cleanly to Tier 4.
         String target = (aiResult.focusTerm() != null && !aiResult.focusTerm().isBlank())
                 ? aiResult.focusTerm()
                 : joined;
@@ -266,12 +245,12 @@ public class SearchOrchestrator {
             WebTree.ScoreBreakdown bd = tree.getScoreBreakdown();
             SearchResponse.ScoreBreakdownSummary breakdownSummary = bd == null ? null : new SearchResponse.ScoreBreakdownSummary(
                     bd.treeScore(),
-                    bd.default3cScore(),
-                    bd.finalScore(),
+                    bd.hardware3cScore(),
+                    bd.marketingDiscount(),
+                    bd.negativeDistinctCount(),
                     bd.queryCapTriggered(),
-                    bd.scoreCapTriggered(),
-                    bd.sourceTier(),
-                    bd.publishedDate()
+                    bd.positiveCapTriggered(),
+                    bd.sourceTier()
             );
 
             results.add(new SearchResponse.RankedSiteResult(
@@ -280,13 +259,11 @@ public class SearchOrchestrator {
                     root.title(),
                     root.url(),
                     tree.getFinalScore(),
-                    tree.getTotalScore(),
                     root.pageScore(),
                     root.titleScore(),
                     subpages.size(),
                     root.fetched(),
                     root.fetchError(),
-                    tree.getPublishedDate(),
                     root.snippet(),
                     breakdownSummary,
                     root.matches(),

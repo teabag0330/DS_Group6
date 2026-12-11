@@ -16,18 +16,11 @@ import java.util.regex.Pattern;
 
 /**
  * 05 WordCounter ｜ 純文字關鍵字計分核心
- * 使用自製 KeywordList（單向 Linked List）儲存命中關鍵字並計算總分，
- * 搭配 countCap、titleCountCap、5:1 搜尋字詞上限與單詞/Input 分數上限。
+ * 使用自製 KeywordList（單向 Linked List）儲存命中關鍵字，
+ * 套用 countCap、titleCountCap、5:1 搜尋字詞上限、正向總分壓縮上限與營銷折扣演算法。
  */
 @Service
 public class WordCounter {
-    private final int countCap;
-    private final int titleCountCap;
-    private final double titleMultiplier;
-    private final int queryToDefaultRatio;
-    private final double maxKeywordScore;
-    private final double maxInputScore;
-
     private static final Set<String> DOMAIN_NEUTRAL_CATEGORIES = Set.of(
             "真實心得", "真实心得", "比較資訊", "比较资讯", "comparison"
     );
@@ -35,19 +28,24 @@ public class WordCounter {
             "溫度", "温度", "temperature", "蘋果", "苹果"
     );
 
+    private final int countCap;
+    private final int titleCountCap;
+    private final double titleMultiplier;
+    private final int queryToDefaultRatio;
+    private final double maxKeywordScore;
+    private final double maxPositiveScore;
+    private final double marketingDiscountStep;
+
     public record PageScoreSummary(
             List<KeywordMatch> matches,
             double pageScore,
             double titleScore,
-            double default3cScore,
-            int default3cDistinctCount,
             double hardware3cScore,
             int hardware3cDistinctCount,
-            int positiveCount,
-            int negativeCount,
+            int negativeDistinctCount,
+            double marketingDiscount,
             boolean queryCapTriggered,
-            boolean scoreCapTriggered,
-            Set<String> matchedQueryTerms
+            boolean positiveCapTriggered
     ) {}
 
     public WordCounter(SearchProperties properties) {
@@ -56,7 +54,8 @@ public class WordCounter {
         this.titleMultiplier = properties.titleMultiplier();
         this.queryToDefaultRatio = properties.queryToDefaultRatio();
         this.maxKeywordScore = properties.maxKeywordScore();
-        this.maxInputScore = properties.maxInputScore();
+        this.maxPositiveScore = properties.maxPositiveScore();
+        this.marketingDiscountStep = properties.marketingDiscountStep();
     }
 
     /** Simple count helper preserving unit-test contract. */
@@ -65,7 +64,7 @@ public class WordCounter {
     }
 
     /**
-     * Full page scorer backed by {@link KeywordList}.
+     * Scores a page using {@link KeywordList}, positive soft cap, and marketing discount.
      */
     public PageScoreSummary scorePage(
             String title,
@@ -74,10 +73,10 @@ public class WordCounter {
             Set<String> queryTermNames
     ) {
         if ((plainText == null || plainText.isBlank()) && (title == null || title.isBlank())) {
-            return new PageScoreSummary(List.of(), 0.0, 0.0, 0.0, 0, 0.0, 0, 0, 0, false, false, Set.of());
+            return new PageScoreSummary(List.of(), 0.0, 0.0, 0.0, 0, 0, 1.0, false, false);
         }
         if (keywords == null || keywords.isEmpty()) {
-            return new PageScoreSummary(List.of(), 0.0, 0.0, 0.0, 0, 0.0, 0, 0, 0, false, false, Set.of());
+            return new PageScoreSummary(List.of(), 0.0, 0.0, 0.0, 0, 0, 1.0, false, false);
         }
 
         String safeText = plainText == null ? "" : plainText;
@@ -104,17 +103,13 @@ public class WordCounter {
         }
 
         long queryBudget = (long) queryToDefaultRatio * defaultPositiveTotal;
-        double remainingInputScoreBudget = maxInputScore;
         boolean queryCapTriggered = false;
-        boolean scoreCapTriggered = false;
         double totalTitleScore = 0.0;
-        double default3cScore = 0.0;
-        int default3cDistinctCount = 0;
         double hardware3cScore = 0.0;
         int hardware3cDistinctCount = 0;
-        int positiveCount = 0;
-        int negativeCount = 0;
-        Set<String> matchedQueryTerms = new LinkedHashSet<>();
+        double rawPositiveScore = 0.0;
+        double negativeScore = 0.0;
+        int negativeDistinctCount = 0;
 
         KeywordList keywordList = new KeywordList();
 
@@ -146,58 +141,50 @@ public class WordCounter {
 
             if (kwTotalScore > maxKeywordScore) {
                 kwTotalScore = maxKeywordScore;
-                scoreCapTriggered = true;
             } else if (kwTotalScore < -maxKeywordScore) {
                 kwTotalScore = -maxKeywordScore;
-                scoreCapTriggered = true;
-            }
-
-            if (isQueryTerm && kwTotalScore > 0) {
-                if (kwTotalScore > remainingInputScoreBudget) {
-                    kwTotalScore = remainingInputScoreBudget;
-                    scoreCapTriggered = true;
-                }
-                remainingInputScoreBudget = Math.max(0.0, remainingInputScoreBudget - kwTotalScore);
             }
 
             double effectiveTitleShare = Math.min(titleHitScore, Math.max(0.0, kwTotalScore));
             totalTitleScore += def.weight() > 0 ? effectiveTitleShare : titleHitScore;
 
-            if (!isQueryTerm && def.weight() > 0) {
-                default3cScore += kwTotalScore;
-                default3cDistinctCount++;
-                if (isStrictHardware3c(def)) {
+            if (kwTotalScore > 0) {
+                rawPositiveScore += kwTotalScore;
+                if (!isQueryTerm && isStrictHardware3c(def)) {
                     hardware3cScore += kwTotalScore;
                     hardware3cDistinctCount++;
                 }
-            }
-
-            if (def.weight() > 0) {
-                positiveCount += usedBody + titleHit;
-            } else if (def.weight() < 0) {
-                negativeCount += usedBody + titleHit;
-            }
-
-            if (isQueryTerm && (usedBody > 0 || titleHit > 0)) {
-                matchedQueryTerms.add(lowerName);
+            } else if (kwTotalScore < 0) {
+                negativeScore += kwTotalScore;
+                negativeDistinctCount++;
             }
 
             keywordList.add(new Keyword(def.name(), bodyRaw, usedBody, titleHit, def.weight(), kwTotalScore));
         }
 
+        // Soft cap on positive score to prevent 10-product listicles from stacking +1000 points
+        boolean positiveCapTriggered = rawPositiveScore > maxPositiveScore;
+        double effectivePositive = positiveCapTriggered
+                ? maxPositiveScore + 0.1 * (rawPositiveScore - maxPositiveScore)
+                : rawPositiveScore;
+
+        // Marketing discount: pages matching affiliate/PR/store terms lose positive purity proportionally
+        double marketingDiscount = negativeDistinctCount > 0
+                ? Math.max(0.20, 1.0 - marketingDiscountStep * negativeDistinctCount)
+                : 1.0;
+
+        double pageScore = (effectivePositive * marketingDiscount) + negativeScore;
+
         return new PageScoreSummary(
                 keywordList.toMatchList(),
-                keywordList.outputScore(),
+                pageScore,
                 totalTitleScore,
-                default3cScore,
-                default3cDistinctCount,
                 hardware3cScore,
                 hardware3cDistinctCount,
-                positiveCount,
-                negativeCount,
+                negativeDistinctCount,
+                marketingDiscount,
                 queryCapTriggered,
-                scoreCapTriggered,
-                matchedQueryTerms
+                positiveCapTriggered
         );
     }
 

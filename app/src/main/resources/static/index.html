@@ -407,8 +407,7 @@
 
             const r3 = document.createElement('div');
             r3.className = 'debug-row';
-            r3.textContent = '原始輸入「' + ai.rawQuery + '」→ 實際查詢「' + ai.effectiveQuery + '」' +
-                (ai.addedImplicitTopic ? '（已隱性補充主題詞：' + ai.implicitTopicTerm + '）' : '');
+            r3.textContent = '原始輸入「' + ai.rawQuery + '」→ 實際查詢「' + ai.effectiveQuery + '」';
 
             p1.append(h1, r1, r2, r3);
             stages.appendChild(p1);
@@ -463,31 +462,15 @@
             stages.appendChild(p2);
 
             // Phase 3 Card
-            const cfg = trace.scoringConfig;
             const p3 = document.createElement('div');
             p3.className = 'stage-card';
             const h3 = document.createElement('div');
             h3.className = 'stage-title';
             h3.textContent = 'Phase 3｜三層 WebTree 爬取與 KeywordList 計分（耗時 ' + trace.scoringElapsedMs + ' ms｜載入關鍵字 ' + trace.keywordCatalogCount + ' 個）';
-            const r3a = document.createElement('div');
-            r3a.className = 'debug-row';
-            if (cfg) {
-                r3a.append(
-                    makePill('深度上限=' + cfg.subpageMaxDepth + ' 層', ''),
-                    makePill('扇出=' + (cfg.subpageFanOut || []).join(','), ''),
-                    makePill('單站上限=' + cfg.maxPagesPerSite + ' 頁', ''),
-                    makePill('深度衰減 λ=' + cfg.depthDecay, ''),
-                    makePill('單詞上限=' + cfg.countCap, ''),
-                    makePill('標題上限=' + cfg.titleCountCap + ' (×' + cfg.titleMultiplier + ')', ''),
-                    makePill('5:1 比例=' + cfg.queryToDefaultRatio, ''),
-                    makePill('單詞分數上限=' + cfg.maxKeywordScore, ''),
-                    makePill('Input總分上限=' + cfg.maxInputScore, '')
-                );
-            }
             const r3b = document.createElement('div');
             r3b.className = 'debug-row';
             r3b.textContent = '計分查詢詞：' + ((trace.queryTermsUsed || []).join('、') || '-');
-            p3.append(h3, r3a, r3b);
+            p3.append(h3, r3b);
             stages.appendChild(p3);
 
             // Phase 4 Card
@@ -503,7 +486,7 @@
                 const table = document.createElement('table');
                 table.className = 'debug-table';
                 const thead = document.createElement('thead');
-                thead.innerHTML = '<tr><th>新名次</th><th>原名次</th><th>來源階梯</th><th>預設3C分</th><th>WebTree總分</th><th>上限觸發</th></tr>';
+                thead.innerHTML = '<tr><th>新名次</th><th>原名次</th><th>階梯</th><th>純硬體3C分</th><th>營銷折扣</th><th>WebTree總分</th><th>上限觸發</th></tr>';
                 table.appendChild(thead);
                 const tbody = document.createElement('tbody');
                 for (const r of results) {
@@ -513,9 +496,10 @@
                         '#' + r.rank,
                         '#' + (r.searchRank || '-'),
                         bd ? (bd.sourceTier || '-') : '-',
-                        bd ? Number(bd.default3cScore).toFixed(2) : '-',
+                        bd ? Number(bd.hardware3cScore).toFixed(1) : '-',
+                        bd ? Number(bd.marketingDiscount).toFixed(2) + (bd.negativeDistinctCount > 0 ? ' (負向' + bd.negativeDistinctCount + '種)' : '') : '-',
                         Number(r.score).toFixed(2),
-                        bd ? [bd.queryCapTriggered ? '5:1' : '', bd.scoreCapTriggered ? '分數上限' : ''].filter(Boolean).join(', ') || '-' : '-'
+                        bd ? [bd.queryCapTriggered ? '5:1' : '', bd.positiveCapTriggered ? '正向壓縮' : ''].filter(Boolean).join(', ') || '-' : '-'
                     ];
                     for (const val of cells) {
                         const td = document.createElement('td');
@@ -599,11 +583,12 @@
                 breakdown.className = 'breakdown';
                 const parts = [
                     'WebTree總分 ' + Number(bd.treeScore).toFixed(2) + '（主頁 ' + Number(r.pageScore).toFixed(1) + '／標題加成 ' + Number(r.titleScore).toFixed(1) + '）',
-                    '預設3C關鍵字分 ' + Number(bd.default3cScore).toFixed(1),
+                    '純硬體3C分 ' + Number(bd.hardware3cScore).toFixed(1),
+                    '營銷折扣 ×' + Number(bd.marketingDiscount).toFixed(2) + (bd.negativeDistinctCount > 0 ? '（命中' + bd.negativeDistinctCount + '種負向詞）' : ''),
                     '來源階梯 ' + (bd.sourceTier || '-')
                 ];
                 if (bd.queryCapTriggered) parts.push('已觸發 5:1 上限');
-                if (bd.scoreCapTriggered) parts.push('已觸發單詞/Input上限');
+                if (bd.positiveCapTriggered) parts.push('已觸發正向總分壓縮');
                 for (const p of parts) {
                     const span = document.createElement('span');
                     span.textContent = p;

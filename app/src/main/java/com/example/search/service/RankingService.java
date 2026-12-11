@@ -1,6 +1,7 @@
 package com.example.search.service;
 
 import com.example.search.model.MaxHeap;
+import com.example.search.model.WebPageResult;
 import com.example.search.model.WebTree;
 import org.springframework.stereotype.Service;
 
@@ -21,15 +22,16 @@ public class RankingService {
 
         for (WebTree tree : trees) {
             double treeScore = tree.getTotalScore();
+            WebPageResult root = tree.getRoot().getPage();
             tree.setFinalScore(treeScore);
             tree.setScoreBreakdown(new WebTree.ScoreBreakdown(
                     treeScore,
-                    tree.getTotalDefault3cScore(),
-                    treeScore,
+                    root.hardware3cScore(),
+                    root.marketingDiscount(),
+                    root.negativeDistinctCount(),
                     tree.anyQueryCapTriggered(),
-                    tree.anyScoreCapTriggered(),
-                    tree.getSourceTier(),
-                    tree.getPublishedDate()
+                    tree.anyPositiveCapTriggered(),
+                    tree.getSourceTier()
             ));
         }
 

@@ -41,11 +41,10 @@ class SearchControllerIntegrationTest {
                 .andExpect(jsonPath("$.results[0].subpages[1].depth", is(2)))
                 .andExpect(jsonPath("$.results[0].subpages[2].depth", is(3)))
                 .andExpect(jsonPath("$.results[0].subpages[3].depth", is(1)))
-                .andExpect(jsonPath("$.results[0].scoreBreakdown.default3cScore", greaterThan(0.0)))
+                .andExpect(jsonPath("$.results[0].scoreBreakdown.hardware3cScore", greaterThan(0.0)))
+                .andExpect(jsonPath("$.results[0].scoreBreakdown.marketingDiscount", is(1.0)))
                 .andExpect(jsonPath("$.debugTrace.candidateCount", is(5)))
                 .andExpect(jsonPath("$.debugTrace.degradationSteps[0].tier", is("DIRECT_3C")))
-                .andExpect(jsonPath("$.debugTrace.scoringConfig.maxKeywordScore", is(50.0)))
-                .andExpect(jsonPath("$.debugTrace.scoringConfig.maxInputScore", is(60.0)))
                 .andExpect(jsonPath("$.results[4].url", is("mock://shop.example.com/laptop-promo")))
                 .andExpect(jsonPath("$.derivedKeywords", hasSize(greaterThan(0))));
     }
