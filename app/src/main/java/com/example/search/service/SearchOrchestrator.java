@@ -21,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -28,11 +29,15 @@ import java.util.concurrent.TimeUnit;
 /**
  * Main orchestrator:
  * Phase 1 (Language detection + Gemini Flash-Lite + LCS + timeout fallback)
- * -> Phase 2/3 (Direct 3C or Progressive Degradation: 手機 -> 3C -> 科技 -> 非科技, with 3-layer WebTree scoring)
+ * -> Phase 2/3 (Direct 3C or Fast 2-Stage Degradation: Stage 1 手機 -> Stage 2 parallel 3C/科技/非科技, with 3-layer WebTree scoring)
  * -> Phase 4 (MaxHeap Top-K + derived keywords + DebugTrace).
  */
 @Service
 public class SearchOrchestrator {
+    private static final int STAGE2_3C_CAP = 2;
+    private static final int STAGE2_TECH_CAP = 2;
+    private static final int STAGE2_MAX_TOTAL_SITES = 10;
+
     private final List<SearchProvider> providers;
     private final GeminiQueryService geminiQueryService;
     private final KeywordCatalog keywordCatalog;
@@ -40,7 +45,7 @@ public class SearchOrchestrator {
     private final RankingService rankingService;
     private final KeywordDeriver keywordDeriver;
     private final SearchProperties properties;
-    private final ExecutorService executor = Executors.newFixedThreadPool(8);
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public SearchOrchestrator(
             List<SearchProvider> providers,
@@ -87,9 +92,10 @@ public class SearchOrchestrator {
         Set<String> queryTermSet = new LinkedHashSet<>(queryTerms);
         Set<String> topicCapTerms = keywordCatalog.getTopicCapTerms();
 
-        // Phase 2 & 3: Direct 3C search OR Progressive Degradation (手機 -> 3C -> 科技 -> 非科技)
+        // Phase 2 & 3: Direct 3C search OR Fast 2-Stage Degradation (Stage 1 手機 -> Stage 2 parallel 3C/科技/非科技)
         List<TierQuery> tierPlan = buildTierPlan(aiResult);
         Map<String, WebTree> treesByUrl = new LinkedHashMap<>();
+        Set<String> blockedHosts = ConcurrentHashMap.newKeySet();
         List<SearchResponse.CandidateSnapshot> allCandidateSnapshots = new ArrayList<>();
         List<SearchResponse.DegradationStep> degradationSteps = new ArrayList<>();
 
@@ -98,63 +104,115 @@ public class SearchOrchestrator {
         String finalUsedQuery = aiResult.effectiveQuery();
         int rankCounter = 0;
 
-        for (TierQuery tier : tierPlan) {
-            long sStart = System.nanoTime();
-            List<SearchCandidate> raw = provider.search(tier.query(), properties.maxResults());
-            searchNanos += (System.nanoTime() - sStart);
+        boolean isMockSinglePass = "mock".equals(provider.providerName());
+        TierQuery stage1Tier = tierPlan.get(0);
 
-            List<SearchCandidate> newCandidates = new ArrayList<>();
-            for (SearchCandidate c : raw) {
-                String norm = normalizeUrl(c.url());
-                if (norm.isEmpty() || treesByUrl.containsKey(norm)) {
-                    continue;
+        // Stage 1: DIRECT_3C (if overall 3C) OR Tier 1 (手機 / 手机 / cellphone)
+        long s1SearchStart = System.nanoTime();
+        List<SearchCandidate> stage1Raw = provider.search(stage1Tier.query(), properties.maxResults());
+        searchNanos += (System.nanoTime() - s1SearchStart);
+
+        List<SearchCandidate> stage1Candidates = new ArrayList<>();
+        for (SearchCandidate c : stage1Raw) {
+            String norm = normalizeUrl(c.url());
+            if (norm.isEmpty() || treesByUrl.containsKey(norm)) {
+                continue;
+            }
+            rankCounter++;
+            SearchCandidate sc = new SearchCandidate(c.title(), c.url(), c.snippet(), rankCounter);
+            stage1Candidates.add(sc);
+            treesByUrl.put(norm, null);
+            allCandidateSnapshots.add(new SearchResponse.CandidateSnapshot(
+                    rankCounter, stage1Tier.tierName(), c.title(), c.url()
+            ));
+        }
+
+        long s1ScoreStart = System.nanoTime();
+        scoreCandidateBatch(stage1Candidates, stage1Tier.tierName(), keywords, queryTermSet, topicCapTerms, blockedHosts, treesByUrl);
+        scoringNanos += (System.nanoTime() - s1ScoreStart);
+
+        int cumulative3cHits = count3cHits(treesByUrl.values());
+        boolean stoppedAtStage1 = aiResult.overallIs3c()
+                || cumulative3cHits >= properties.min3cResults()
+                || isMockSinglePass
+                || tierPlan.size() <= 1;
+
+        degradationSteps.add(new SearchResponse.DegradationStep(
+                stage1Tier.tierName(),
+                stage1Tier.query(),
+                stage1Raw.size(),
+                stage1Candidates.size(),
+                cumulative3cHits,
+                stoppedAtStage1
+        ));
+        finalUsedQuery = stage1Tier.query();
+
+        // Stage 2: When Stage 1 does not reach min3cResults, execute remaining Tavily queries in parallel,
+        // allocate balanced candidate slots (preserving 非科技 relevance), and score in one parallel batch.
+        if (!stoppedAtStage1) {
+            List<TierQuery> remainingTiers = tierPlan.subList(1, tierPlan.size());
+            long s2SearchStart = System.nanoTime();
+            List<CompletableFuture<List<SearchCandidate>>> searchFutures = remainingTiers.stream()
+                    .map(t -> CompletableFuture.supplyAsync(() -> provider.search(t.query(), properties.maxResults()), executor))
+                    .toList();
+            List<List<SearchCandidate>> stage2RawResults = searchFutures.stream()
+                    .map(CompletableFuture::join)
+                    .toList();
+            searchNanos += (System.nanoTime() - s2SearchStart);
+
+            List<TaggedCandidate> stage2Batch = new ArrayList<>();
+            Map<String, Integer> addedPerTier = new LinkedHashMap<>();
+
+            for (int tIdx = 0; tIdx < remainingTiers.size(); tIdx++) {
+                TierQuery tier = remainingTiers.get(tIdx);
+                List<SearchCandidate> raw = stage2RawResults.get(tIdx);
+                boolean isLastTier = (tIdx == remainingTiers.size() - 1);
+                int tierCap = isLastTier
+                        ? Math.max(4, STAGE2_MAX_TOTAL_SITES - stage2Batch.size())
+                        : (tIdx == 0 ? STAGE2_3C_CAP : STAGE2_TECH_CAP);
+
+                int added = 0;
+                for (SearchCandidate c : raw) {
+                    if (added >= tierCap || stage2Batch.size() >= STAGE2_MAX_TOTAL_SITES) {
+                        break;
+                    }
+                    String norm = normalizeUrl(c.url());
+                    if (norm.isEmpty() || treesByUrl.containsKey(norm)) {
+                        continue;
+                    }
+                    rankCounter++;
+                    SearchCandidate sc = new SearchCandidate(c.title(), c.url(), c.snippet(), rankCounter);
+                    treesByUrl.put(norm, null);
+                    stage2Batch.add(new TaggedCandidate(tier.tierName(), sc));
+                    allCandidateSnapshots.add(new SearchResponse.CandidateSnapshot(
+                            rankCounter, tier.tierName(), c.title(), c.url()
+                    ));
+                    added++;
                 }
-                rankCounter++;
-                SearchCandidate sc = new SearchCandidate(c.title(), c.url(), c.snippet(), rankCounter, c.publishedDate());
-                newCandidates.add(sc);
-                allCandidateSnapshots.add(new SearchResponse.CandidateSnapshot(
-                        rankCounter, tier.tierName(), c.title(), c.url()
+                addedPerTier.put(tier.tierName(), added);
+            }
+
+            long s2ScoreStart = System.nanoTime();
+            scoreTaggedBatch(stage2Batch, keywords, queryTermSet, topicCapTerms, blockedHosts, treesByUrl);
+            scoringNanos += (System.nanoTime() - s2ScoreStart);
+
+            int total3cHits = count3cHits(treesByUrl.values());
+            for (int tIdx = 0; tIdx < remainingTiers.size(); tIdx++) {
+                TierQuery tier = remainingTiers.get(tIdx);
+                boolean isLast = (tIdx == remainingTiers.size() - 1);
+                degradationSteps.add(new SearchResponse.DegradationStep(
+                        tier.tierName(),
+                        tier.query(),
+                        stage2RawResults.get(tIdx).size(),
+                        addedPerTier.getOrDefault(tier.tierName(), 0),
+                        total3cHits,
+                        isLast
                 ));
             }
-
-            long pStart = System.nanoTime();
-            if (!newCandidates.isEmpty()) {
-                List<CompletableFuture<ScoredCandidate>> futures = new ArrayList<>(newCandidates.size());
-                for (SearchCandidate candidate : newCandidates) {
-                    futures.add(CompletableFuture.supplyAsync(() -> {
-                        WebTree tree = siteScoringService.buildAndScoreSite(
-                                candidate, keywords, queryTermSet, topicCapTerms
-                        );
-                        tree.setSourceTier(tier.tierName());
-                        return new ScoredCandidate(normalizeUrl(candidate.url()), tree);
-                    }, executor));
-                }
-                for (CompletableFuture<ScoredCandidate> f : futures) {
-                    ScoredCandidate sc = f.join();
-                    treesByUrl.putIfAbsent(sc.urlKey(), sc.tree());
-                }
-            }
-            scoringNanos += (System.nanoTime() - pStart);
-
-            int cumulative3cHits = count3cHits(treesByUrl.values());
-            boolean enough3c = cumulative3cHits >= properties.min3cResults();
-            boolean isMockSinglePass = "mock".equals(provider.providerName());
-            boolean shouldStop = aiResult.overallIs3c() || enough3c || isMockSinglePass;
-
-            degradationSteps.add(new SearchResponse.DegradationStep(
-                    tier.tierName(),
-                    tier.query(),
-                    raw.size(),
-                    newCandidates.size(),
-                    cumulative3cHits,
-                    shouldStop
-            ));
-            finalUsedQuery = tier.query();
-
-            if (shouldStop) {
-                break;
-            }
+            String fallbackQuery = remainingTiers.get(remainingTiers.size() - 1).query();
+            finalUsedQuery = stage1Tier.query() + " → " + fallbackQuery;
         }
+        treesByUrl.values().removeIf(java.util.Objects::isNull);
 
         // Phase 4: MaxHeap Top-K ranking + derived keywords
         long rStart = System.nanoTime();
@@ -216,9 +274,51 @@ public class SearchOrchestrator {
         return plan;
     }
 
+    private void scoreCandidateBatch(
+            List<SearchCandidate> candidates,
+            String tierName,
+            List<KeywordDefinition> keywords,
+            Set<String> queryTermSet,
+            Set<String> topicCapTerms,
+            Set<String> blockedHosts,
+            Map<String, WebTree> treesByUrl
+    ) {
+        if (candidates.isEmpty()) return;
+        List<TaggedCandidate> tagged = candidates.stream()
+                .map(c -> new TaggedCandidate(tierName, c))
+                .toList();
+        scoreTaggedBatch(tagged, keywords, queryTermSet, topicCapTerms, blockedHosts, treesByUrl);
+    }
+
+    private void scoreTaggedBatch(
+            List<TaggedCandidate> candidates,
+            List<KeywordDefinition> keywords,
+            Set<String> queryTermSet,
+            Set<String> topicCapTerms,
+            Set<String> blockedHosts,
+            Map<String, WebTree> treesByUrl
+    ) {
+        if (candidates.isEmpty()) return;
+        List<CompletableFuture<ScoredCandidate>> futures = new ArrayList<>(candidates.size());
+        for (TaggedCandidate tc : candidates) {
+            futures.add(CompletableFuture.supplyAsync(() -> {
+                WebTree tree = siteScoringService.buildAndScoreSite(
+                        tc.candidate(), keywords, queryTermSet, topicCapTerms, blockedHosts
+                );
+                tree.setSourceTier(tc.tierName());
+                return new ScoredCandidate(normalizeUrl(tc.candidate().url()), tree);
+            }, executor));
+        }
+        for (CompletableFuture<ScoredCandidate> f : futures) {
+            ScoredCandidate sc = f.join();
+            treesByUrl.put(sc.urlKey(), sc.tree());
+        }
+    }
+
     private int count3cHits(Iterable<WebTree> trees) {
         int hits = 0;
         for (WebTree t : trees) {
+            if (t == null) continue;
             WebPageResult root = t.getRoot().getPage();
             if (root.hardware3cScore() >= properties.min3cScore() && root.hardware3cDistinctCount() >= 3) {
                 hits++;
@@ -297,5 +397,6 @@ public class SearchOrchestrator {
     }
 
     private record TierQuery(String tierName, String query) {}
+    private record TaggedCandidate(String tierName, SearchCandidate candidate) {}
     private record ScoredCandidate(String urlKey, WebTree tree) {}
 }

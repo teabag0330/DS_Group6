@@ -32,15 +32,17 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Phase 1 query preprocessor using Google AI Studio (Gemini Flash-Lite):
- * detects query language, segments terms and checks 3C domain relevance,
+ * Phase 1 query preprocessor using Google AI Studio (Gemini Flash-Lite) with OpenAI (gpt-4o-mini) fallback:
+ * detects query language, segments terms and checks strict 3C domain relevance,
  * validates consistency with LCS (>= threshold), enforces retries and total timeout,
  * and falls back gracefully to raw whitespace tokenization.
  */
 @Service
 public class GeminiQueryService {
     private static final String GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
+    private static final String OPENAI_API_URL = "https://api.openai.com/v1/chat/completions";
     private static final String DEFAULT_MODEL = "gemini-flash-lite-latest";
+    private static final String DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
 
     @FunctionalInterface
     public interface GeminiClient {
@@ -54,6 +56,8 @@ public class GeminiQueryService {
     private final String apiKey;
     private final String model;
     private final GeminiClient geminiClient;
+    private final String openAiModel;
+    private final GeminiClient openAiClient;
     private final ExecutorService aiExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     @Autowired
@@ -63,7 +67,10 @@ public class GeminiQueryService {
             ObjectMapper objectMapper,
             @Value("${gemini.enabled:true}") boolean enabled,
             @Value("${gemini.apiKey:}") String apiKey,
-            @Value("${gemini.model:" + DEFAULT_MODEL + "}") String model
+            @Value("${gemini.model:" + DEFAULT_MODEL + "}") String model,
+            @Value("${openai.enabled:true}") boolean openaiEnabled,
+            @Value("${openai.apiKey:}") String openaiApiKey,
+            @Value("${openai.model:" + DEFAULT_OPENAI_MODEL + "}") String openaiModel
     ) {
         this(
                 properties,
@@ -72,7 +79,16 @@ public class GeminiQueryService {
                 enabled,
                 apiKey,
                 normalizeModelName(model),
-                createRestGeminiClient(normalizeModelName(model), apiKey, properties.aiTimeoutMs(), objectMapper)
+                (enabled && apiKey != null && !apiKey.isBlank())
+                        ? createRestGeminiClient(normalizeModelName(model), apiKey, properties.aiTimeoutMs(), objectMapper)
+                        : null,
+                (openaiModel == null || openaiModel.isBlank()) ? DEFAULT_OPENAI_MODEL : openaiModel.trim(),
+                (openaiEnabled && openaiApiKey != null && !openaiApiKey.isBlank())
+                        ? createRestOpenAiClient(
+                                (openaiModel == null || openaiModel.isBlank()) ? DEFAULT_OPENAI_MODEL : openaiModel.trim(),
+                                openaiApiKey,
+                                properties.aiTimeoutMs())
+                        : null
         );
     }
 
@@ -85,7 +101,7 @@ public class GeminiQueryService {
             String apiKey,
             GeminiClient geminiClient
     ) {
-        this(properties, keywordCatalog, objectMapper, enabled, apiKey, DEFAULT_MODEL, geminiClient);
+        this(properties, keywordCatalog, objectMapper, enabled, apiKey, DEFAULT_MODEL, geminiClient, null, null);
     }
 
     private GeminiQueryService(
@@ -95,7 +111,9 @@ public class GeminiQueryService {
             boolean enabled,
             String apiKey,
             String model,
-            GeminiClient geminiClient
+            GeminiClient geminiClient,
+            String openAiModel,
+            GeminiClient openAiClient
     ) {
         this.properties = properties;
         this.keywordCatalog = keywordCatalog;
@@ -104,6 +122,8 @@ public class GeminiQueryService {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = model;
         this.geminiClient = geminiClient;
+        this.openAiModel = openAiModel;
+        this.openAiClient = openAiClient;
     }
 
     private static String normalizeModelName(String model) {
@@ -124,7 +144,7 @@ public class GeminiQueryService {
             ObjectMapper objectMapper
     ) {
         SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        int timeout = (int) Math.max(1000, timeoutMs);
+        int timeout = (int) Math.min(2500L, Math.max(1000L, timeoutMs));
         rf.setConnectTimeout(timeout);
         rf.setReadTimeout(timeout);
         RestClient client = RestClient.builder().requestFactory(rf).build();
@@ -149,6 +169,51 @@ public class GeminiQueryService {
                     .body(Map.class);
             return extractTextFromGeminiResponse(resp, objectMapper);
         };
+    }
+
+    private static GeminiClient createRestOpenAiClient(
+            String resolvedModel,
+            String apiKey,
+            long timeoutMs
+    ) {
+        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
+        int timeout = (int) Math.min(3500L, Math.max(1000L, timeoutMs));
+        rf.setConnectTimeout(timeout);
+        rf.setReadTimeout(timeout);
+        RestClient client = RestClient.builder().requestFactory(rf).build();
+        String cleanKey = apiKey.trim();
+
+        return prompt -> {
+            Map<String, Object> body = Map.of(
+                    "model", resolvedModel,
+                    "temperature", 0.1,
+                    "response_format", Map.of("type", "json_object"),
+                    "messages", List.of(
+                            Map.of("role", "system", "content", "Return ONLY valid JSON matching the user's schema."),
+                            Map.of("role", "user", "content", prompt)
+                    )
+            );
+            @SuppressWarnings("unchecked")
+            Map<String, Object> resp = client.post()
+                    .uri(OPENAI_API_URL)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .header("Authorization", "Bearer " + cleanKey)
+                    .body(body)
+                    .retrieve()
+                    .body(Map.class);
+            return extractTextFromOpenAiResponse(resp);
+        };
+    }
+
+    private static String extractTextFromOpenAiResponse(Map<String, Object> resp) {
+        if (resp == null) return "";
+        Object choicesObj = resp.get("choices");
+        if (!(choicesObj instanceof List<?> choices) || choices.isEmpty()) return "";
+        Object firstObj = choices.get(0);
+        if (!(firstObj instanceof Map<?, ?> choice)) return "";
+        Object msgObj = choice.get("message");
+        if (!(msgObj instanceof Map<?, ?> msg) || msg.get("content") == null) return "";
+        return msg.get("content").toString();
     }
 
     @SuppressWarnings("unchecked")
@@ -178,7 +243,9 @@ public class GeminiQueryService {
         String cleanQuery = rawQuery == null ? "" : rawQuery.trim();
         QueryLanguage lang = QueryLanguage.detect(cleanQuery);
 
-        if (!enabled || apiKey.isBlank() || geminiClient == null) {
+        boolean geminiReady = enabled && !apiKey.isBlank() && geminiClient != null;
+        boolean openAiReady = openAiClient != null;
+        if (!geminiReady && !openAiReady) {
             return buildFallbackResult(cleanQuery, lang, 0, elapsedMs(startNanos), "NO_KEY_FALLBACK", 1.0, null);
         }
 
@@ -219,6 +286,7 @@ public class GeminiQueryService {
         int maxAttempts = 1 + properties.aiMaxRetries();
         double lastLcs = 0.0;
         String lastError = null;
+        boolean geminiReady = enabled && !apiKey.isBlank() && geminiClient != null;
 
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             if (Thread.currentThread().isInterrupted()) {
@@ -232,11 +300,29 @@ public class GeminiQueryService {
             }
             try {
                 String prompt = buildPrompt(cleanQuery, attempt > 0);
-                String jsonText = stripCodeFences(geminiClient.generateJson(prompt));
+                String rawJson;
+                String usedModel = model;
+                if (geminiReady) {
+                    try {
+                        rawJson = geminiClient.generateJson(prompt);
+                    } catch (Exception geminiEx) {
+                        if (openAiClient != null) {
+                            usedModel = "openai:" + openAiModel;
+                            rawJson = openAiClient.generateJson(prompt);
+                        } else {
+                            throw geminiEx;
+                        }
+                    }
+                } else {
+                    usedModel = "openai:" + openAiModel;
+                    rawJson = openAiClient.generateJson(prompt);
+                }
+
+                String jsonText = stripCodeFences(rawJson);
                 GeminiPayload payload = objectMapper.readValue(jsonText, GeminiPayload.class);
                 List<TermClassification> terms = normalizeTerms(payload);
                 if (terms.isEmpty()) {
-                    lastError = "Gemini 回傳空的 terms";
+                    lastError = "AI 回傳空的 terms";
                     continue;
                 }
 
@@ -248,7 +334,7 @@ public class GeminiQueryService {
                     String focusTerm = cleanFocusTerm(payload.focusTerm(), terms);
                     return buildFinalResult(
                             cleanQuery, lang, terms, overall3c, focusTerm,
-                            lastLcs, retriesUsed.get(), elapsedMs(startNanos), "AI_OK", null
+                            lastLcs, retriesUsed.get(), elapsedMs(startNanos), "AI_OK", usedModel, null
                     );
                 }
                 lastError = String.format(Locale.ROOT, "LCS %.3f < %.3f", lastLcs, properties.lcsThreshold());
@@ -265,16 +351,16 @@ public class GeminiQueryService {
 
     private String buildPrompt(String query, boolean isRetry) {
         StringBuilder sb = new StringBuilder();
-        sb.append("You are a 3C (smartphones, computers, chips, consumer electronics) query analyzer.\n")
+        sb.append("You are a strict 3C (smartphones, laptops, tablets, headphones, cameras, smartwatches, chips, consumer electronics) query analyzer.\n")
                 .append("Task:\n")
-                .append("1. Segment the user query into constituent search words/morphemes (e.g., split compound phrases like 馬里亞納海溝 -> [\"馬里亞納\", \"海溝\"], 台北牛肉麵推薦 -> [\"台北\", \"牛肉麵\", \"推薦\"]).\n")
+                .append("1. Segment the user query into constituent search words/morphemes (e.g., split compound phrases like 馬里亞納海溝 -> [\"馬里亞納\", \"海溝\"], 台北牛肉麵推薦 -> [\"台北\", \"牛肉麵\", \"推薦\"], 三角初華 -> [\"三角\", \"初華\"]).\n")
                 .append("2. Keep the exact original characters from the query (do NOT translate or replace with synonyms).\n")
-                .append("3. For each term, judge whether it is directly a 3C/tech term (is_3c: true/false).\n")
-                .append("4. Set overall_is_3c to true if the overall query intent is 3C/tech.\n")
+                .append("3. For each term, judge whether it is directly a 3C/tech term (is_3c: true/false). Strictly treat person names, places, schools, anime characters, historical paintings, food, news, and nature (e.g., 馬里亞納海溝, 川普, 政治大學, 清明上河圖, 三角初華) as non-3C (overall_is_3c: false).\n")
+                .append("4. Set overall_is_3c to true ONLY if the overall query intent is 3C/electronics products, specs, or release dates.\n")
                 .append("5. If overall_is_3c is false, check whether any single segmented term could also refer to a 3C brand/chip/product (for example, 馬里亞納 in 馬里亞納海溝 also refers to OPPO MariSilicon 晶片, or 蘋果 in 蘋果派 refers to Apple). Put that single term in focus_term; otherwise set focus_term to null.\n")
                 .append("Examples:\n")
                 .append("- Query: \"馬里亞納海溝\" -> {\"terms\":[{\"text\":\"馬里亞納\",\"is_3c\":false},{\"text\":\"海溝\",\"is_3c\":false}],\"overall_is_3c\":false,\"focus_term\":\"馬里亞納\"}\n")
-                .append("- Query: \"台北牛肉麵推薦\" -> {\"terms\":[{\"text\":\"台北\",\"is_3c\":false},{\"text\":\"牛肉麵\",\"is_3c\":false},{\"text\":\"推薦\",\"is_3c\":false}],\"overall_is_3c\":false,\"focus_term\":null}\n")
+                .append("- Query: \"政治大學\" -> {\"terms\":[{\"text\":\"政治\",\"is_3c\":false},{\"text\":\"大學\",\"is_3c\":false}],\"overall_is_3c\":false,\"focus_term\":null}\n")
                 .append("- Query: \"iPhone 16 Pro 心得\" -> {\"terms\":[{\"text\":\"iPhone 16 Pro\",\"is_3c\":true},{\"text\":\"心得\",\"is_3c\":false}],\"overall_is_3c\":true,\"focus_term\":null}\n")
                 .append("Return ONLY valid JSON.\n");
         if (isRetry) {
@@ -307,7 +393,7 @@ public class GeminiQueryService {
         if (!any3c && matchesKnownPositive3c(lowerQuery, langKeywords)) {
             any3c = true;
         }
-        return buildFinalResult(cleanQuery, lang, terms, any3c, null, lcsScore, retries, elapsedMs, status, errorDetail);
+        return buildFinalResult(cleanQuery, lang, terms, any3c, null, lcsScore, retries, elapsedMs, status, model, errorDetail);
     }
 
     private QueryPreprocessResult buildFinalResult(
@@ -320,6 +406,7 @@ public class GeminiQueryService {
             int retryCount,
             long elapsedMs,
             String status,
+            String modelUsed,
             String errorDetail
     ) {
         String joined = String.join(" ", terms.stream().map(TermClassification::text).toList()).trim();
@@ -353,7 +440,7 @@ public class GeminiQueryService {
                 retryCount,
                 elapsedMs,
                 status,
-                model,
+                modelUsed != null ? modelUsed : model,
                 errorDetail
         );
     }

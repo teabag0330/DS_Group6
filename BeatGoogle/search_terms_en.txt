@@ -1,9 +1,0 @@
-# ============================================================
-#  Search topic terms (English): prepended to the query when the user searches in English
-# ------------------------------------------------------------
-#  e.g. "National Chengchi University" → "cellphone National Chengchi University"
-#  - One term per line; lines starting with # are comments; blank lines are ignored
-#  - Same format as search_terms.txt; no restart needed after editing
-# ============================================================
-
-cellphone

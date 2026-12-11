@@ -1,5 +1,0 @@
-out/
-# 含有真實 API 金鑰，不可上傳
-secrets.properties
-.DS_Store
-out-test/

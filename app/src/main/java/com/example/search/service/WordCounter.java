@@ -11,8 +11,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * 05 WordCounter ｜ 純文字關鍵字計分核心
@@ -116,9 +114,9 @@ public class WordCounter {
 
         for (int i = 0; i < keywords.size(); i++) {
             KeywordDefinition def = keywords.get(i);
-            rawBodyCounts[i] = countOccurrences(safeText, lowerText, def);
+            rawBodyCounts[i] = countOccurrences(lowerText, def);
             cappedBodyCounts[i] = Math.min(rawBodyCounts[i], countCap);
-            titleCounts[i] = Math.min(countOccurrences(safeTitle, lowerTitle, def), titleCountCap);
+            titleCounts[i] = Math.min(countOccurrences(lowerTitle, def), titleCountCap);
 
             if (normalizedQueryTerms.contains(def.name().toLowerCase(Locale.ROOT))) {
                 queryRawTotal += rawBodyCounts[i];
@@ -254,27 +252,37 @@ public class WordCounter {
         return set;
     }
 
-    private int countOccurrences(String plainText, String lowerText, KeywordDefinition def) {
+    private int countOccurrences(String lowerText, KeywordDefinition def) {
         String target = def.name();
-        if (target == null || target.isBlank() || plainText.isBlank()) {
+        if (target == null || target.isBlank() || lowerText.isEmpty()) {
             return 0;
         }
-        if (def.wordBoundary()) {
-            Pattern pattern = Pattern.compile("(?i)(?<![A-Za-z])" + Pattern.quote(target) + "(?![A-Za-z])");
-            Matcher matcher = pattern.matcher(plainText);
-            int count = 0;
-            while (matcher.find()) {
-                count++;
-            }
-            return count;
+        String lowerKey = target.trim().toLowerCase(Locale.ROOT);
+        if (lowerKey.isEmpty()) {
+            return 0;
         }
-        String lowerKey = target.toLowerCase(Locale.ROOT);
+        boolean checkBoundary = def.wordBoundary();
+        boolean checkLeft = checkBoundary && isAsciiLetter(lowerKey.charAt(0));
+        boolean checkRight = checkBoundary && isAsciiLetter(lowerKey.charAt(lowerKey.length() - 1));
+
         int count = 0;
-        int idx = 0;
-        while ((idx = lowerText.indexOf(lowerKey, idx)) != -1) {
-            count++;
-            idx += lowerKey.length();
+        int from = 0;
+        int idx;
+        while ((idx = lowerText.indexOf(lowerKey, from)) != -1) {
+            int end = idx + lowerKey.length();
+            boolean leftOk = !checkLeft || idx == 0 || !isAsciiLetter(lowerText.charAt(idx - 1));
+            boolean rightOk = !checkRight || end == lowerText.length() || !isAsciiLetter(lowerText.charAt(end));
+            if (leftOk && rightOk) {
+                count++;
+                from = end;
+            } else {
+                from = idx + 1;
+            }
         }
         return count;
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
 }

@@ -7,10 +7,9 @@ public record SearchCandidate(
         String title,
         String url,
         String snippet,
-        int searchRank,
-        String publishedDate
+        int searchRank
 ) {
     public SearchCandidate(String title, String url, String snippet) {
-        this(title, url, snippet, 0, null);
+        this(title, url, snippet, 0);
     }
 }

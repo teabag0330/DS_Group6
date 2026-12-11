@@ -15,11 +15,12 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Jsoup-based page fetcher: strips script/style/tags, extracts clean text and published dates,
+ * Jsoup-based page fetcher: strips script/style/nav/footer/tags, extracts clean text,
  * discovers same-domain sub-links for multi-layer WebTree, and falls back to snippet on block/timeout.
  */
 @Service
 public class JsoupPageFetcher implements PageFetcher {
+    private static final int MAX_BODY_BYTES = 512 * 1024;
     private static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private static final Set<String> SKIPPED_EXTENSIONS = Set.of(
@@ -31,15 +32,6 @@ public class JsoupPageFetcher implements PageFetcher {
             "/cart", "/checkout", "/privacy", "/terms", "/cookie",
             "/about", "/contact", "/faq", "/help", "/member", "/account",
             "/search", "/tag/", "/author/", "/ads"
-    );
-    private static final List<String> META_DATE_SELECTORS = List.of(
-            "meta[property=article:published_time]",
-            "meta[property=og:published_time]",
-            "meta[name=pubdate]",
-            "meta[name=publish_date]",
-            "meta[name=publishdate]",
-            "meta[name=date]",
-            "meta[itemprop=datePublished]"
     );
 
     private final SearchProperties properties;
@@ -60,10 +52,10 @@ public class JsoupPageFetcher implements PageFetcher {
                     .userAgent(USER_AGENT)
                     .header("Accept-Language", "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
                     .timeout(timeoutMs)
+                    .maxBodySize(MAX_BODY_BYTES)
                     .followRedirects(true)
                     .get();
 
-            String publishedDate = extractPublishedDate(doc);
             List<String> childUrls = maxChildLinks > 0
                     ? extractSameDomainLinks(doc, url, maxChildLinks)
                     : List.of();
@@ -74,7 +66,7 @@ public class JsoupPageFetcher implements PageFetcher {
             String combinedText = (docTitle + " " + bodyText).replaceAll("\\s+", " ").trim();
 
             if (!combinedText.isBlank()) {
-                return new FetchedPage(docTitle, combinedText, childUrls, true, null, publishedDate);
+                return new FetchedPage(docTitle, combinedText, childUrls, true, null);
             }
             fetchError = "空白內容";
         } catch (IOException | IllegalArgumentException e) {
@@ -83,7 +75,7 @@ public class JsoupPageFetcher implements PageFetcher {
                     : e.getMessage();
         }
         String fallbackText = Jsoup.parse(fallbackTitle + " " + fallbackSnippet).text();
-        return new FetchedPage(fallbackTitle, fallbackText, List.of(), false, fetchError, null);
+        return new FetchedPage(fallbackTitle, fallbackText, List.of(), false, fetchError);
     }
 
     /**
@@ -91,7 +83,6 @@ public class JsoupPageFetcher implements PageFetcher {
      */
     public FetchedPage parseHtml(String html, String baseUrl, int maxChildLinks) {
         Document doc = Jsoup.parse(html, baseUrl);
-        String publishedDate = extractPublishedDate(doc);
         List<String> childUrls = maxChildLinks > 0
                 ? extractSameDomainLinks(doc, baseUrl, maxChildLinks)
                 : List.of();
@@ -99,27 +90,7 @@ public class JsoupPageFetcher implements PageFetcher {
         String title = doc.title();
         String bodyText = doc.body() != null ? doc.body().text() : doc.text();
         String combined = (title + " " + bodyText).replaceAll("\\s+", " ").trim();
-        return new FetchedPage(title, combined, childUrls, true, null, publishedDate);
-    }
-
-    private String extractPublishedDate(Document doc) {
-        for (String selector : META_DATE_SELECTORS) {
-            Element meta = doc.selectFirst(selector);
-            if (meta != null) {
-                String content = meta.attr("content").trim();
-                if (!content.isBlank()) {
-                    return content;
-                }
-            }
-        }
-        Element timeEl = doc.selectFirst("time[datetime]");
-        if (timeEl != null) {
-            String dt = timeEl.attr("datetime").trim();
-            if (!dt.isBlank()) {
-                return dt;
-            }
-        }
-        return null;
+        return new FetchedPage(title, combined, childUrls, true, null);
     }
 
     private List<String> extractSameDomainLinks(Document doc, String rootUrl, int maxLinks) {
@@ -156,7 +127,7 @@ public class JsoupPageFetcher implements PageFetcher {
                     "mock://review.example.com/laptop-thermal-deep/stress-test",
                     "mock://review.example.com/laptop-thermal-deep/battery-life"
             ), maxChildLinks);
-            return new FetchedPage(title, title + " " + snippet, children, true, null, "2026-11-15");
+            return new FetchedPage(title, title + " " + snippet, children, true, null);
         }
         if ("mock://review.example.com/laptop-thermal-deep/stress-test".equals(url)) {
             List<String> children = sliceChildren(List.of(
@@ -165,7 +136,7 @@ public class JsoupPageFetcher implements PageFetcher {
             return new FetchedPage(
                     "雙烤溫度測試與降頻分析",
                     "雙烤 壓力測試 燒機 溫度測試 FurMark 均溫板 導熱管 散熱表現 無 降頻",
-                    children, true, null, "2026-11-15"
+                    children, true, null
             );
         }
         if ("mock://review.example.com/laptop-thermal-deep/stress-test/fan-curve".equals(url)) {
@@ -175,25 +146,25 @@ public class JsoupPageFetcher implements PageFetcher {
             return new FetchedPage(
                     "風扇轉速曲線與溫控調校",
                     "溫控 效能釋放 滿血版 風扇噪音 散熱表現 實測",
-                    children, true, null, "2026-11-15"
+                    children, true, null
             );
         }
         if ("mock://review.example.com/laptop-thermal-deep/stress-test/fan-curve/noise-db".equals(url)) {
             return new FetchedPage(
                     "實測分貝與表面溫度分佈",
                     "溫度測試 風扇噪音 散熱 實測 優缺點",
-                    List.of(), true, null, "2026-11-15"
+                    List.of(), true, null
             );
         }
         if ("mock://review.example.com/laptop-thermal-deep/battery-life".equals(url)) {
             return new FetchedPage(
                     "續航測試與快充實測",
                     "續航測試 PCMark 續航力 75 Wh 100W PD GaN 快充 優缺點",
-                    List.of(), true, null, "2026-11-15"
+                    List.of(), true, null
             );
         }
         String plain = Jsoup.parse(title + " " + snippet).text();
-        return new FetchedPage(title, plain, List.of(), true, null, null);
+        return new FetchedPage(title, plain, List.of(), true, null);
     }
 
     private static List<String> sliceChildren(List<String> candidates, int maxChildLinks) {

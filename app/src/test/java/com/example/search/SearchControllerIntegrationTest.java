@@ -13,7 +13,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = {"tavily.enabled=false", "gemini.enabled=false"})
+@SpringBootTest(properties = {"tavily.enabled=false", "gemini.enabled=false", "openai.enabled=false"})
 @AutoConfigureMockMvc
 class SearchControllerIntegrationTest {
 

@@ -45,7 +45,6 @@ class WordCounterAndJsoupTest {
                 """;
 
         PageFetcher.FetchedPage parsed = fetcher.parseHtml(html, "https://example.com/review", 5);
-        assertThat(parsed.publishedDate()).isEqualTo("2026-10-15T08:00:00Z");
         assertThat(parsed.sameDomainChildUrls()).containsExactly(
                 "https://example.com/review/thermal",
                 "https://example.com/review/battery"
@@ -116,7 +115,7 @@ class WordCounterAndJsoupTest {
         SiteScoringService service = new SiteScoringService(stubFetcher, wordCounter, props);
 
         WebTree tree = service.buildAndScoreSite(
-                new SearchCandidate("Root", "https://site.test/root", "", 1, "2026-11-01"),
+                new SearchCandidate("Root", "https://site.test/root", "", 1),
                 List.of(new KeywordDefinition("關注面向", "散熱", 8.0, false)),
                 Set.of()
         );
