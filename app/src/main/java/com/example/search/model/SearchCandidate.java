@@ -6,5 +6,11 @@ package com.example.search.model;
 public record SearchCandidate(
         String title,
         String url,
-        String snippet
-) {}
+        String snippet,
+        int searchRank,
+        String publishedDate
+) {
+    public SearchCandidate(String title, String url, String snippet) {
+        this(title, url, snippet, 0, null);
+    }
+}
