@@ -57,6 +57,8 @@ public class Main {
                 SearchService.withTopicTerms(query, topic), engine.name(), lang.label(), keys.size());
 
         List<WebPage> ranked = searchService.search(query, topic, keys, max, topK);
+        List<String> related = service.LcsSuggester.suggest(query, ranked);
+        if (!related.isEmpty()) System.out.println("相關搜尋：" + String.join("、", related) + "\n");
         for (int i = 0; i < ranked.size(); i++) {
             WebPage p = ranked.get(i);
             System.out.printf("%2d. [總分 %.1f = 本頁 %.1f + 子網頁加權 %.1f]（原排名 #%d）%s%n    %s%n", i + 1,

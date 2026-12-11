@@ -26,6 +26,7 @@ import service.SearchService;
 import service.TavilySearch;
 import util.Config;
 import util.Json;
+import service.LcsSuggester;
 import service.OpenAIDomainClassifier;
 import util.KeywordLoader;
 import util.QueryLanguage;
@@ -244,6 +245,15 @@ public class WebServer {
             }
             long elapsed = System.currentTimeMillis() - t0;
 
+            // LCS 相關詞推薦（從前 10 名的標題）
+            List<String> related = LcsSuggester.suggest(q, pages);
+            StringBuilder relatedJson = new StringBuilder("[");
+            for (int i = 0; i < related.size(); i++) {
+                if (i > 0) relatedJson.append(',');
+                relatedJson.append(Json.quote(related.get(i)));
+            }
+            relatedJson.append(']');
+
             StringBuilder json = new StringBuilder()
                     .append("{\"query\":").append(Json.quote(q))
                     .append(",\"searchQuery\":").append(Json.quote(searchQuery))
@@ -251,6 +261,7 @@ public class WebServer {
                     .append(",\"elapsedMs\":").append(elapsed)
                     .append(",\"keywordCount\":").append(keys.size())
                     .append(",\"language\":").append(Json.quote(lang.label()))
+                    .append(",\"related\":").append(relatedJson)
                     .append(",\"is3c\":").append(domain == null ? "null" : String.valueOf(domain.is3c()))
                     .append(",\"domainReason\":").append(Json.quote(domain == null ? null : domain.reason()))
                     .append(",\"topK\":").append(topK)

@@ -3,7 +3,7 @@
 純 Java（JDK 21，無外部函式庫），使用 JDK 內建 `HttpServer`。
 流程：**搜尋候選（Google / Tavily）→ 下載網頁與子網頁並依關鍵字權重計分 → MaxHeap 取 Top-K**。
 
-關鍵字技巧、計分公式與規劃中的 LCS 相關詞推薦，見 [DESIGN.md](DESIGN.md)。
+關鍵字技巧、計分公式與 LCS 相關詞推薦，見 [DESIGN.md](DESIGN.md)。
 
 ## 啟動
 
@@ -37,7 +37,7 @@
 回傳：
 
 ```
-{query, searchQuery, engine, elapsedMs, keywordCount, topK, language, is3c, domainReason,
+{query, searchQuery, engine, elapsedMs, keywordCount, topK, language, related, is3c, domainReason,
  results:[{rank, searchRank, name, url, snippet,
            score, titleScore, totalScore, matchesQuery, fetched, fetchError,
            keywords:[{name, count, found, titleCount, weight, score}],
@@ -59,6 +59,7 @@ src/service/GoogleSearch.java          Google Custom Search JSON API
 src/service/TavilySearch.java          Tavily Search API
 src/service/OpenAIDomainClassifier.java AI 判斷使用者輸入是否屬於 3C
 src/service/SiteCrawler.java           子網頁爬蟲（每頁 5 個、最深 2 層）
+src/service/LcsSuggester.java          LCS 相關詞推薦
 src/service/WordCounter.java           下載 HTML、計算關鍵字出現次數
 src/service/RankingService.java        Top-K 排名
 src/model/WebPage.java                 本頁計分（5:1 上限、標題加權）與總分
@@ -72,6 +73,6 @@ src/util/KeywordLoader.java            讀取並合併關鍵字檔、主題詞�
 src/util/QueryLanguage.java            判斷使用者輸入的語言
 src/util/Config.java                   讀環境變數 / secrets.properties
 src/util/Json.java                     極簡 JSON 解析與跳脫
-static/index.html                      前端：搜尋、關鍵字權重面板、結果、子網頁樹
+static/index.html                      前端：搜尋、關鍵字權重面板、結果、子網頁樹、相關搜尋
 test/SelfTest.java                     自我測試
 ```

@@ -26,6 +26,7 @@ public class SelfTest {
         testQueryLanguage();
         testDomainReply();
         testSubpageCrawl();
+        testLcsSuggester();
         testTopicTerms();
         testQueryMatchFirst();
         System.out.println("\n全部通過（" + passed + " 項檢查）");
@@ -227,6 +228,34 @@ public class SelfTest {
         check(links.stream().noneMatch(u -> u.contains("other.com") || u.endsWith(".jpg") || u.contains("#")),
                 "只抓同網站網頁");
         check(links.stream().filter(u -> u.contains("/about")).count() == 1, "www 與結尾斜線視為同一頁");
+    }
+
+    static void testLcsSuggester() {
+        // DP：最長共同子字串
+        check(service.LcsSuggester.lcsTextForTest("台北101觀景台", "101觀景台夜景").equals("101觀景台"), "LCS 連續子字串");
+        check(service.LcsSuggester.lcsTextForTest("觀景 台灣", "觀景台").equals("觀景"), "空白擋住，不湊出「觀景台」");
+
+        // 2/3 刪除門檻
+        check(service.LcsSuggester.thresholdForTest("台北101") == 4 && service.LcsSuggester.thresholdForTest("101") == 2,
+                "門檻 = ⌈長度 × 2/3⌉");
+        check(service.LcsSuggester.removeForTest("台北101觀景台門票", "台北101").equals("｜觀景台門票"), "達門檻刪除");
+        check(service.LcsSuggester.removeForTest("101觀景台夜景", "台北101").equals("101觀景台夜景"), "未達門檻不刪");
+        check(service.LcsSuggester.removeForTest("觀景101台灣", "101").equals("觀景｜台灣"), "刪掉的位置換成分隔符號");
+
+        // 推薦：標題兩兩 LCS，至少 2 個網站，不含使用者輸入
+        List<String> titles = List.of("台北101觀景台門票優惠", "台北101跨年煙火時間", "101觀景台夜景攻略",
+                "2026跨年煙火懶人包", "觀景台門票怎麼買", "台北101觀景台 - 某網站");
+        List<String> hosts = List.of("a.com", "b.com", "c.com", "d.com", "e.com", "a.com");
+        List<String> rel = service.LcsSuggester.suggest("台北101", titles, hosts);
+        check(rel.contains("觀景台") && rel.contains("跨年煙火"), "推薦觀景台、跨年煙火：" + rel);
+        check(rel.stream().noneMatch(t -> "台北101".contains(t)), "推薦詞不含使用者輸入的片段：" + rel);
+        check(rel.size() <= service.LcsSuggester.MAX_RELATED, "最多 5 個");
+
+        // 英文不切在單字中間
+        List<String> en = service.LcsSuggester.suggest("review",
+                List.of("iPhone battery test", "phone battery test", "Galaxy battery life"), List.of("a.com", "b.com", "c.com"));
+        check(en.stream().noneMatch(t -> t.equals("phone") || t.startsWith("phon")) && en.contains("battery"),
+                "英文以完整單字推薦：" + en);
     }
 
     static void testTopicTerms() {
