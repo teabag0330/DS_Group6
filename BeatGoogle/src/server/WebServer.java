@@ -26,6 +26,8 @@ import service.SearchService;
 import service.TavilySearch;
 import util.Config;
 import util.Json;
+import service.LcsSuggester;
+import service.OpenAIDomainClassifier;
 import util.KeywordLoader;
 import util.QueryLanguage;
 
@@ -51,6 +53,7 @@ public class WebServer {
 
     private final SearchService searchService;
     private final List<Path> keywordFiles;
+    private OpenAIDomainClassifier domainClassifier; // null 表示沒有設定 OpenAI，一律加主題詞
     private HttpServer server;
 
     public WebServer(SearchService searchService) {
@@ -66,6 +69,20 @@ public class WebServer {
         this.keywordFiles = List.copyOf(keywordFiles);
     }
 
+    /** 設定 AI 3C 判斷；null 表示不使用 */
+    public WebServer withDomainClassifier(OpenAIDomainClassifier classifier) {
+        this.domainClassifier = classifier;
+        return this;
+    }
+
+    /** 有 OPENAI_API_KEY 才建立 3C 判斷器；模型用 OPENAI_MODEL，未設定時用 gpt-4o-mini */
+    public static OpenAIDomainClassifier createDomainClassifier(Config config) {
+        String key = config.get("OPENAI_API_KEY");
+        if (key == null || key.isBlank()) return null;
+        String model = config.get("OPENAI_MODEL");
+        return new OpenAIDomainClassifier(key, model == null || model.isBlank() ? "gpt-4o-mini" : model);
+    }
+
     public static void main(String[] args) throws IOException {
         Config config = new Config(Path.of("secrets.properties"));
         SearchEngine engine = createEngine(config);
@@ -75,8 +92,10 @@ public class WebServer {
             System.exit(1);
         }
         int port = config.getInt("PORT", 8080);
-        new WebServer(new SearchService(engine)).start(port);
+        OpenAIDomainClassifier classifier = createDomainClassifier(config);
+        new WebServer(new SearchService(engine)).withDomainClassifier(classifier).start(port);
         System.out.println("搜尋來源：" + engine.name());
+        System.out.println("AI 3C 判斷：" + (classifier == null ? "未設定 OPENAI_API_KEY，一律加主題詞" : classifier.model()));
         try {
             System.out.println("預設關鍵字：" + KeywordLoader.loadAll(KEYWORD_FILES).size() + " 個（" + KEYWORD_FILES + "）");
         } catch (IOException e) {
@@ -195,17 +214,24 @@ public class WebServer {
                 }
             }
 
-            // 依使用者輸入的語言，只用該語言（＋共用）的預設關鍵字與主題詞
+            // 預設關鍵字：繁中、簡中、英文三份 + 共用，不論使用者輸入什麼語言都全部參考
+            // 使用者輸入的語言只用來決定主題詞（手機／手机／cellphone）
             QueryLanguage lang = QueryLanguage.detect(q);
-            keys = KeywordLoader.forLanguage(keys, lang);
 
             List<String> topic = req.topic ? topicTerms(lang) : List.<String>of();
+
+            // AI 判斷是否屬於 3C：是 → 不加主題詞；否或判斷失敗 → 照常加
+            OpenAIDomainClassifier.Result domain = null;
+            if (!topic.isEmpty() && domainClassifier != null) {
+                domain = domainClassifier.classify(q);
+                if (domain != null && domain.is3c()) topic = List.of();
+            }
             String searchQuery = SearchService.withTopicTerms(q, topic);
 
             long t0 = System.currentTimeMillis();
             List<WebPage> pages;
             try {
-                pages = searchService.search(q, topic, keys, max, topK);
+                pages = searchService.search(q, topic, keys, max, topK, KeywordLoader.loadAllTopicTerms());
             } catch (IOException e) {
                 sendError(ex, 502, "搜尋服務暫時無法使用：" + e.getMessage());
                 return;
@@ -219,6 +245,15 @@ public class WebServer {
             }
             long elapsed = System.currentTimeMillis() - t0;
 
+            // LCS 相關詞推薦（從前 10 名的標題）
+            List<String> related = LcsSuggester.suggest(q, pages);
+            StringBuilder relatedJson = new StringBuilder("[");
+            for (int i = 0; i < related.size(); i++) {
+                if (i > 0) relatedJson.append(',');
+                relatedJson.append(Json.quote(related.get(i)));
+            }
+            relatedJson.append(']');
+
             StringBuilder json = new StringBuilder()
                     .append("{\"query\":").append(Json.quote(q))
                     .append(",\"searchQuery\":").append(Json.quote(searchQuery))
@@ -226,6 +261,9 @@ public class WebServer {
                     .append(",\"elapsedMs\":").append(elapsed)
                     .append(",\"keywordCount\":").append(keys.size())
                     .append(",\"language\":").append(Json.quote(lang.label()))
+                    .append(",\"related\":").append(relatedJson)
+                    .append(",\"is3c\":").append(domain == null ? "null" : String.valueOf(domain.is3c()))
+                    .append(",\"domainReason\":").append(Json.quote(domain == null ? null : domain.reason()))
                     .append(",\"topK\":").append(topK)
                     .append(",\"results\":[");
             for (int i = 0; i < pages.size(); i++) {
@@ -234,8 +272,10 @@ public class WebServer {
             }
             json.append("]}");
 
-            System.out.printf("搜尋「%s」→ %d 筆（%s，關鍵字 %d 個），%d ms%n",
-                    searchQuery, pages.size(), lang.label(), keys.size(), elapsed);
+            System.out.printf("搜尋「%s」→ %d 筆（%s，關鍵字 %d 個%s），%d ms%n",
+                    searchQuery, pages.size(), lang.label(), keys.size(),
+                    domain == null ? "" : "，AI 判斷" + (domain.is3c() ? "屬於" : "不屬於") + " 3C：" + domain.reason(),
+                    elapsed);
             send(ex, 200, "application/json; charset=UTF-8", json.toString());
         }
     }

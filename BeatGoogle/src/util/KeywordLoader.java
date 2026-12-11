@@ -82,35 +82,28 @@ public final class KeywordLoader {
         return keys;
     }
 
-    /**
-     * 依使用者搜尋的語言篩選關鍵字：去掉「只屬於其他語言檔」的關鍵字。
-     * 該語言的檔案、keywords_common.txt，以及使用者在網頁上自己加的關鍵字都會保留。
-     */
-    public static List<Keyword> forLanguage(List<Keyword> keys, QueryLanguage lang) {
-        Set<String> own = names(lang.file());
-        own.addAll(names(QueryLanguage.COMMON_FILE));
-        Set<String> other = new HashSet<>();
-        for (QueryLanguage l : QueryLanguage.values()) {
-            if (l != lang) other.addAll(names(l.file()));
-        }
-        List<Keyword> result = new ArrayList<>();
-        for (Keyword k : keys) {
-            String n = k.getName().toLowerCase(Locale.ROOT);
-            if (!other.contains(n) || own.contains(n)) result.add(k);
-        }
-        return result;
-    }
+    /** 主題詞的同義詞檔：只用於 1 : 5 上限，不加進搜尋查詢 */
+    public static final Path TOPIC_SYNONYM_FILE = Path.of("topic_synonyms.txt");
 
-    /** 關鍵字檔裡的名稱（小寫）；檔案不存在或讀不到時回傳空集合 */
-    private static Set<String> names(Path file) {
-        Set<String> set = new HashSet<>();
-        if (!Files.exists(file)) return set;
-        try {
-            for (Keyword k : load(file)) set.add(k.getName().toLowerCase(Locale.ROOT));
-        } catch (IOException e) {
-            System.err.println("[keywords] 無法讀取 " + file + "：" + e.getMessage());
+    /**
+     * 受 1 : 5 上限限制的主題詞：三種語言的 search_terms*.txt（手機、手机、cellphone）
+     * 加上 topic_synonyms.txt（phone、smartphone）；讀不到的檔案略過。
+     */
+    public static List<String> loadAllTopicTerms() {
+        List<Path> files = new ArrayList<>();
+        for (QueryLanguage l : QueryLanguage.values()) files.add(l.ownTopicFile());
+        files.add(TOPIC_SYNONYM_FILE);
+        List<String> all = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Path f : files) {
+            if (!Files.exists(f)) continue;
+            try {
+                for (String t : loadTerms(f)) if (seen.add(t.toLowerCase(Locale.ROOT))) all.add(t);
+            } catch (IOException e) {
+                System.err.println("[keywords] 無法讀取 " + f + "：" + e.getMessage());
+            }
         }
-        return set;
+        return all;
     }
 
     /** 讀取一行一個詞的清單（search_terms.txt）；忽略註解、空白行與重複 */

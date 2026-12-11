@@ -24,6 +24,11 @@ public class SelfTest {
         testQueryRatioCap();
         testTitleWeight();
         testQueryLanguage();
+        testDomainReply();
+        testSubpageCrawl();
+        testLcsSuggester();
+        testTopicCap();
+        testTopicCapAllLanguages();
         testTopicTerms();
         testQueryMatchFirst();
         System.out.println("\n全部通過（" + passed + " 項檢查）");
@@ -184,15 +189,108 @@ public class SelfTest {
         check(util.QueryLanguage.detect("iPhone 17 battery") == util.QueryLanguage.EN, "英文");
         check(util.QueryLanguage.detect("iPhone 續航") == util.QueryLanguage.ZH_TW, "中英混合以中文為準");
 
-        // 篩選：只去掉其他語言檔的詞（用專案裡實際的關鍵字檔）
-        List<Keyword> all = List.of(new Keyword("散熱", 3), new Keyword("散热", 3), new Keyword("cooling", 3),
-                new Keyword("RAM", 2), new Keyword("自訂詞", 1));
-        List<String> tw = KeywordLoader.forLanguage(all, util.QueryLanguage.ZH_TW).stream().map(Keyword::getName).toList();
-        List<String> en = KeywordLoader.forLanguage(all, util.QueryLanguage.EN).stream().map(Keyword::getName).toList();
-        check(tw.equals(List.of("散熱", "RAM", "自訂詞")), "繁中只留繁中＋共用＋自訂：" + tw);
-        check(en.equals(List.of("cooling", "RAM", "自訂詞")), "英文只留英文＋共用＋自訂：" + en);
         check(util.QueryLanguage.EN.topicFile().toString().equals("search_terms_en.txt")
                 && util.QueryLanguage.ZH_CN.topicFile().toString().equals("search_terms_zh_cn.txt"), "各語言主題詞檔");
+    }
+
+    static void testDomainReply() {
+        String ok = "{\"choices\":[{\"message\":{\"content\":\"{\\\"is_3c\\\": true, \\\"reason\\\": \\\"手機產品\\\"}\"}}]}";
+        service.OpenAIDomainClassifier.Result r = service.OpenAIDomainClassifier.parseReplyForTest(ok);
+        check(r != null && r.is3c() && r.reason().equals("手機產品"), "AI 3C 判斷：解析 true");
+        String no = ok.replace("true", "false");
+        check(!service.OpenAIDomainClassifier.parseReplyForTest(no).is3c(), "AI 3C 判斷：解析 false");
+        check(service.OpenAIDomainClassifier.parseReplyForTest("{\"choices\":[{\"message\":{\"content\":\"不是 JSON\"}}]}") == null,
+                "AI 回覆不是 JSON 時視為失敗（照常加主題詞）");
+    }
+
+    static void testSubpageCrawl() {
+        // 權重：子網頁 × 1/100、孫網頁 × 1/1000
+        WebNode root = new WebNode(new WebPage("r", "r", "", page("x x x x x")));       // 本頁 5 × 1
+        WebNode c1 = new WebNode(new WebPage("c1", "c1", "", page("x x x x x x x x x x"))); // 10
+        WebNode c2 = new WebNode(new WebPage("c2", "c2", "", page("x x x x x")));          // 5
+        WebNode g1 = new WebNode(new WebPage("g1", "g1", "", page("x".repeat(1) + " x".repeat(24)))); // 25
+        root.addChild(c1);
+        root.addChild(c2);
+        c1.addChild(g1);
+        new WebTree(root).calculateScores(List.of(new Keyword("x", 1)), List.of(), service.SiteCrawler.LEVEL_WEIGHTS);
+        check(Math.abs(c1.getNodeScore() - (10 + 25 / 10.0)) < 1e-9, "子網頁 nodeScore = 本頁 + 孫 × 1/10（相對）：" + c1.getNodeScore());
+        check(Math.abs(root.getNodeScore() - (5 + 10 / 100.0 + 5 / 100.0 + 25 / 1000.0)) < 1e-9,
+                "根網頁總分 = 本頁 + 子 × 1/100 + 孫 × 1/1000：" + root.getNodeScore());
+        root.getWebPage().setTree(root);
+        check(root.getWebPage().getTotalScore() == root.getNodeScore()
+                && root.getWebPage().toJson(1).contains("\"children\":[{"), "總分與子網頁 JSON");
+
+        // 挑連結：同網站、不重複、不抓圖片與外站，相關的優先，最多 5 個
+        String html = "<a href='/about'>關於</a><a href='https://other.com/x'>外站</a><a href='/a.jpg'>圖</a>"
+                + "<a href='/news/1'>新聞</a><a href='/phone/review'>手機評測</a><a href='#top'>頂</a>"
+                + "<a href='https://www.site.com/about/'>關於2</a><a href='/b'>b</a><a href='/c'>c</a><a href='/d'>d</a>";
+        java.util.Set<String> visited = new java.util.HashSet<>();
+        List<String> links = service.SiteCrawler.pickLinksForTest(html, "https://site.com/", List.of("手機"), visited, 5);
+        check(links.size() == 5 && links.get(0).equals("https://site.com/phone/review"), "相關連結優先、最多 5 個：" + links);
+        check(links.stream().noneMatch(u -> u.contains("other.com") || u.endsWith(".jpg") || u.contains("#")),
+                "只抓同網站網頁");
+        check(links.stream().filter(u -> u.contains("/about")).count() == 1, "www 與結尾斜線視為同一頁");
+    }
+
+    static void testLcsSuggester() {
+        // DP：最長共同子字串
+        check(service.LcsSuggester.lcsTextForTest("台北101觀景台", "101觀景台夜景").equals("101觀景台"), "LCS 連續子字串");
+        check(service.LcsSuggester.lcsTextForTest("觀景 台灣", "觀景台").equals("觀景"), "空白擋住，不湊出「觀景台」");
+
+        // 2/3 刪除門檻
+        check(service.LcsSuggester.thresholdForTest("台北101") == 4 && service.LcsSuggester.thresholdForTest("101") == 2,
+                "門檻 = ⌈長度 × 2/3⌉");
+        check(service.LcsSuggester.removeForTest("台北101觀景台門票", "台北101").equals("｜觀景台門票"), "達門檻刪除");
+        check(service.LcsSuggester.removeForTest("101觀景台夜景", "台北101").equals("101觀景台夜景"), "未達門檻不刪");
+        check(service.LcsSuggester.removeForTest("觀景101台灣", "101").equals("觀景｜台灣"), "刪掉的位置換成分隔符號");
+
+        // 推薦：標題兩兩 LCS，至少 2 個網站，不含使用者輸入
+        List<String> titles = List.of("台北101觀景台門票優惠", "台北101跨年煙火時間", "101觀景台夜景攻略",
+                "2026跨年煙火懶人包", "觀景台門票怎麼買", "台北101觀景台 - 某網站", "跨年煙火交通管制");
+        List<String> hosts = List.of("a.com", "b.com", "c.com", "d.com", "e.com", "a.com", "f.com");
+        List<String> rel = service.LcsSuggester.suggest("台北101", titles, hosts);
+        check(rel.contains("觀景台") && rel.contains("跨年煙火"), "推薦觀景台、跨年煙火：" + rel);
+        check(rel.stream().noneMatch(t -> "台北101".contains(t)), "推薦詞不含使用者輸入的片段：" + rel);
+        check(rel.size() <= service.LcsSuggester.MAX_RELATED, "最多 5 個");
+
+        // 英文不切在單字中間
+        List<String> en = service.LcsSuggester.suggest("review",
+                List.of("iPhone battery test", "phone battery test", "Galaxy battery life"), List.of("a.com", "b.com", "c.com"));
+        check(en.stream().noneMatch(t -> t.equals("phone") || t.startsWith("phon")) && en.contains("battery"),
+                "英文以完整單字推薦：" + en);
+    }
+
+    static void testTopicCap() {
+        // 主題詞「手機」最多計 max(5, 5 × 搜尋字詞次數)
+        List<Keyword> keys = List.of(new Keyword("手機", 1), new Keyword("海溝", 2));
+        WebPage a = new WebPage("u", "n", "", page("海溝 " + "手機 ".repeat(20)));
+        a.calculateScore(keys, List.of("海溝"), List.of("手機"));
+        Keyword phone = a.getKeywords().toList().stream().filter(k -> k.getName().equals("手機")).findFirst().orElseThrow();
+        check(phone.getCount() == 5 && a.toJson(1).contains("\"capType\":\"topic\""), "搜尋字詞 1 次 → 手機最多計 5 次：" + phone.getCount());
+
+        WebPage b = new WebPage("u", "n", "", page("海溝 海溝 " + "手機 ".repeat(20)));
+        b.calculateScore(keys, List.of("海溝"), List.of("手機"));
+        Keyword phone2 = b.getKeywords().toList().stream().filter(k -> k.getName().equals("手機")).findFirst().orElseThrow();
+        check(phone2.getCount() == 10, "搜尋字詞 2 次 → 手機最多計 10 次：" + phone2.getCount());
+
+        WebPage c = new WebPage("u", "n", "", page("手機 ".repeat(20)));
+        c.calculateScore(keys, List.of("海溝"), List.of("手機"));
+        check(c.getScore() == 5, "沒有搜尋字詞時至少保留 5 次：" + c.getScore());
+
+        WebPage d = new WebPage("u", "n", "", page("手機 ".repeat(20)));
+        d.calculateScore(keys, List.of("手機"), List.of("手機"));
+        check(!d.toJson(1).contains("\"capType\":\"topic\""), "使用者自己搜尋「手機」時不受主題詞上限限制");
+    }
+
+    static void testTopicCapAllLanguages() {
+        List<String> capped = KeywordLoader.loadAllTopicTerms();
+        check(capped.containsAll(List.of("手機", "手机", "cellphone", "phone", "smartphone")), "繁中、簡中、英文的手機都受 1:5 限制：" + capped);
+        // 三種寫法合計共用同一個上限：搜尋字詞 1 次 → 手機類合計最多 5 次
+        List<Keyword> keys = List.of(new Keyword("手機", 1), new Keyword("手机", 1), new Keyword("phone", 1), new Keyword("海溝", 2));
+        WebPage p = new WebPage("u", "n", "", page("海溝 " + "手機 ".repeat(4) + "手机 ".repeat(4) + "phone ".repeat(4)));
+        p.calculateScore(keys, List.of("海溝"), capped);
+        int phones = p.getKeywords().toList().stream().filter(k -> !k.getName().equals("海溝")).mapToInt(Keyword::getCount).sum();
+        check(phones == 5, "三種寫法合計最多 5 次：" + phones);
     }
 
     static void testTopicTerms() {

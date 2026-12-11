@@ -1,7 +1,7 @@
 # ============================================================
 #  Beat Google default keywords and weights (English)
 # ------------------------------------------------------------
-#  Used when the query is in English; language-neutral terms live in keywords_common.txt.
+#  All four keyword files are used for every query, whatever its language; language-neutral terms live in keywords_common.txt.
 #  Translated from keywords.txt; weights are the same as the original.
 #  Format: keyword, weight
 #    - Positive weight → bonus; negative → penalty (ads, promotions)
