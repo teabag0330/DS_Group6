@@ -5,7 +5,7 @@ import com.example.search.config.QueryLanguage;
 import com.example.search.config.SearchProperties;
 import com.example.search.model.KeywordDefinition;
 import com.example.search.model.QueryPreprocessResult;
-import com.example.search.service.GeminiQueryService;
+import com.example.search.phase1.GeminiQueryService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 

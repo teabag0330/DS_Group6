@@ -1,12 +1,14 @@
-package com.example.search.service;
+package com.example.search.phase3;
 
 import java.util.List;
 
 /**
- * Abstracts HTML fetching, plain-text extraction, and same-domain sub-link discovery.
+ * 【Phase 3 介面】抓網頁工具規格
+ * 定義「給定網址 → 回傳標題、純文字正文、同網域子連結」的介面（方便單元測試抽換）。
  */
 public interface PageFetcher {
 
+    /** 單一網頁抓取後的整理結果 */
     record FetchedPage(
             String title,
             String plainText,

@@ -1,4 +1,4 @@
-package com.example.search.service;
+package com.example.search.phase4;
 
 import com.example.search.config.KeywordCatalog;
 import com.example.search.config.SearchProperties;
@@ -17,8 +17,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Stage 4: Derives frequent related 3C keywords from Top-K site trees,
- * filtering out externalized stopwords and original query terms.
+ * ============================================================================
+ * 【Phase 4】衍生相關詞產生器（提供前端「相關搜尋」標籤）
+ * ============================================================================
+ * 分兩步產生最多 derivedLimit（預設 6）個推薦詞：
+ *   1. 優先採用 LcsSuggester 從不同網站標題算出的共同子字串（排除停用詞）。
+ *   2. 如果湊不滿 6 個，再從排名前 3 名網站的全文裡，挑出現次數最多的中英文詞彙補滿。
  */
 @Service
 public class KeywordDeriver {
@@ -45,6 +49,22 @@ public class KeywordDeriver {
             }
         }
 
+        int limit = properties.derivedLimit();
+        Set<String> seenLower = new LinkedHashSet<>();
+        List<String> result = new ArrayList<>();
+
+        // Step 4.3-A：優先放跨站標題 LCS 推薦詞
+        for (String term : LcsSuggester.suggest(originalQuery, topTrees, limit)) {
+            String lower = term.toLowerCase(Locale.ROOT);
+            if (!stopwords.contains(lower) && seenLower.add(lower)) {
+                result.add(term);
+                if (result.size() >= limit) {
+                    return result;
+                }
+            }
+        }
+
+        // Step 4.3-B：不夠的話，從前 3 名網站正文裡統計高頻詞補位
         Map<String, Integer> freq = new HashMap<>();
         Map<String, String> display = new HashMap<>();
         int sampleLimit = Math.min(3, topTrees.size());
@@ -56,9 +76,7 @@ public class KeywordDeriver {
             while (m.find()) {
                 String token = m.group();
                 String lower = token.toLowerCase(Locale.ROOT);
-                if (stopwords.contains(lower) || queryTokens.contains(lower)) {
-                    continue;
-                }
+                if (stopwords.contains(lower) || queryTokens.contains(lower)) continue;
                 freq.merge(lower, 1, Integer::sum);
                 display.putIfAbsent(lower, token);
             }
@@ -67,26 +85,8 @@ public class KeywordDeriver {
         List<Map.Entry<String, Integer>> sorted = new ArrayList<>(freq.entrySet());
         sorted.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
 
-        int limit = properties.derivedLimit();
-        Set<String> seenLower = new LinkedHashSet<>();
-        List<String> result = new ArrayList<>(limit);
-
-        // 1. Prioritize cross-site title LCS suggestions (from BeatGoogle's LcsSuggester)
-        for (String term : LcsSuggester.suggest(originalQuery, topTrees, limit)) {
-            String lower = term.toLowerCase(Locale.ROOT);
-            if (!stopwords.contains(lower) && seenLower.add(lower)) {
-                result.add(term);
-                if (result.size() >= limit) {
-                    return result;
-                }
-            }
-        }
-
-        // 2. Supplement with frequent body terms from top-ranked site trees
         for (Map.Entry<String, Integer> entry : sorted) {
-            if (result.size() >= limit) {
-                break;
-            }
+            if (result.size() >= limit) break;
             if (seenLower.add(entry.getKey())) {
                 result.add(display.get(entry.getKey()));
             }

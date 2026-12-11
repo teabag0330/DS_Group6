@@ -4,8 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Multi-layer site tree (Root depth 0 + up to 3 layers of same-domain subpages)
- * with depth-decayed post-order score aggregation.
+ * 【Phase 3 核心資料結構】多層網站樹（WebTree）
+ * 第 0 層為主頁，底下最多 2 層同網站子網頁；透過後序遍歷（Post-Order）依 0.4^depth 深度衰減加總整站分數。
  */
 public class WebTree {
     public record ScoreBreakdown(

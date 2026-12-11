@@ -53,14 +53,14 @@ public record SearchProperties(
         if (connectTimeoutMs <= 0) connectTimeoutMs = 3000;
         if (readTimeoutMs <= 0) readTimeoutMs = 5000;
         if (derivedLimit <= 0) derivedLimit = 6;
-        if (aiTimeoutMs <= 0) aiTimeoutMs = 8000;
+        if (aiTimeoutMs <= 0) aiTimeoutMs = 7500;
         if (aiMaxRetries < 0) aiMaxRetries = 2;
         if (lcsThreshold <= 0 || lcsThreshold > 1.0) lcsThreshold = 2.0 / 3.0;
         if (min3cResults <= 0) min3cResults = 3;
         if (min3cScore <= 0) min3cScore = 15.0;
-        if (subpageMaxDepth < 0) subpageMaxDepth = 3;
-        if (subpageFanOut == null || subpageFanOut.isEmpty()) subpageFanOut = List.of(2, 1, 1);
-        if (maxPagesPerSite <= 0) maxPagesPerSite = 6;
+        if (subpageMaxDepth < 0) subpageMaxDepth = 2;
+        if (subpageFanOut == null || subpageFanOut.isEmpty()) subpageFanOut = List.of(2, 1);
+        if (maxPagesPerSite <= 0) maxPagesPerSite = 5;
         if (depthDecay <= 0 || depthDecay > 1.0) depthDecay = 0.4;
     }
 
@@ -79,8 +79,8 @@ public record SearchProperties(
                 maxResults, topK, countCap, 2, 3.0, userQueryWeight,
                 50.0, 250.0, 0.15, 5, 5, 5,
                 connectTimeoutMs, readTimeoutMs, derivedLimit,
-                8000, 2, 2.0 / 3.0, 3, 15.0,
-                3, List.of(subpageMaxCount > 0 ? subpageMaxCount : 2, 1, 1), 12, 0.5
+                7500, 2, 2.0 / 3.0, 3, 15.0,
+                2, List.of(subpageMaxCount > 0 ? subpageMaxCount : 2, 1), 10, 0.5
         );
     }
 

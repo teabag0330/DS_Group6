@@ -9,7 +9,11 @@ import com.example.search.model.SearchResponse;
 import com.example.search.model.WebNode;
 import com.example.search.model.WebPageResult;
 import com.example.search.model.WebTree;
-import com.example.search.provider.SearchProvider;
+import com.example.search.phase1.GeminiQueryService;
+import com.example.search.phase2.TavilySearchProvider;
+import com.example.search.phase3.SiteScoringService;
+import com.example.search.phase4.KeywordDeriver;
+import com.example.search.phase4.RankingService;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Service;
 
@@ -19,6 +23,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -27,10 +32,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Main orchestrator:
- * Phase 1 (Language detection + Gemini Flash-Lite + LCS + timeout fallback)
- * -> Phase 2/3 (Direct 3C or Fast 2-Stage Degradation: Stage 1 手機 -> Stage 2 parallel 3C/科技/非科技, with 3-layer WebTree scoring)
- * -> Phase 4 (MaxHeap Top-K + derived keywords + DebugTrace).
+ * ============================================================================
+ * 【主控總指揮官】依序串起 Phase 1 → Phase 2 → Phase 3 → Phase 4
+ * ============================================================================
+ * 新手閱讀指南：從 search() 方法由上往下看，就能看懂整個搜尋引擎的完整流程！
+ *   - Phase 1（GeminiQueryService）：判斷語言、AI 切詞與 3C 判定、LCS 驗證。
+ *   - Phase 2（TavilySearchProvider）：呼叫 Tavily 取得候選網址（非 3C 採快速兩階段降級）。
+ *   - Phase 3（SiteScoringService）：平行抓取主頁與最多 2 層子網頁，用 WordCounter 與 WebTree 計分。
+ *   - Phase 4（RankingService + KeywordDeriver）：用 MaxHeap 取 Top-K，並產生相關搜尋詞。
  */
 @Service
 public class SearchOrchestrator {
@@ -38,51 +47,50 @@ public class SearchOrchestrator {
     private static final int STAGE2_TECH_CAP = 2;
     private static final int STAGE2_MAX_TOTAL_SITES = 10;
 
-    private final List<SearchProvider> providers;
-    private final GeminiQueryService geminiQueryService;
+    private final GeminiQueryService phase1AiService;
+    private final TavilySearchProvider phase2SearchService;
+    private final SiteScoringService phase3SiteScoringService;
+    private final RankingService phase4RankingService;
+    private final KeywordDeriver phase4KeywordDeriver;
     private final KeywordCatalog keywordCatalog;
-    private final SiteScoringService siteScoringService;
-    private final RankingService rankingService;
-    private final KeywordDeriver keywordDeriver;
     private final SearchProperties properties;
+
+    // Virtual Threads：每個網站開一條輕量執行緒同時去抓，不用像固定執行緒池那樣排隊
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public SearchOrchestrator(
-            List<SearchProvider> providers,
-            GeminiQueryService geminiQueryService,
+            GeminiQueryService phase1AiService,
+            TavilySearchProvider phase2SearchService,
+            SiteScoringService phase3SiteScoringService,
+            RankingService phase4RankingService,
+            KeywordDeriver phase4KeywordDeriver,
             KeywordCatalog keywordCatalog,
-            SiteScoringService siteScoringService,
-            RankingService rankingService,
-            KeywordDeriver keywordDeriver,
             SearchProperties properties
     ) {
-        this.providers = providers;
-        this.geminiQueryService = geminiQueryService;
+        this.phase1AiService = phase1AiService;
+        this.phase2SearchService = phase2SearchService;
+        this.phase3SiteScoringService = phase3SiteScoringService;
+        this.phase4RankingService = phase4RankingService;
+        this.phase4KeywordDeriver = phase4KeywordDeriver;
         this.keywordCatalog = keywordCatalog;
-        this.siteScoringService = siteScoringService;
-        this.rankingService = rankingService;
-        this.keywordDeriver = keywordDeriver;
         this.properties = properties;
     }
 
-    public SearchProvider resolveActiveProvider() {
-        return providers.stream()
-                .filter(SearchProvider::isAvailable)
-                .findFirst()
-                .orElseThrow(() -> new IllegalStateException("No SearchProvider available"));
+    public String providerName() {
+        return phase2SearchService.providerName();
     }
 
     public SearchResponse search(String query, Integer requestedTopK) {
-        long t0 = System.nanoTime();
-        SearchProvider provider = resolveActiveProvider();
-        int topK = requestedTopK == null
-                ? properties.topK()
-                : Math.max(1, Math.min(requestedTopK, 20));
+        long startAll = System.nanoTime();
+        int topK = (requestedTopK == null) ? properties.topK() : Math.max(1, Math.min(requestedTopK, 20));
 
-        // Phase 1: Language detection & Gemini Flash-Lite preprocessing
-        QueryPreprocessResult aiResult = geminiQueryService.preprocess(query);
-        long t1 = System.nanoTime();
+        // ====================================================================
+        // Phase 1｜語言偵測 + OpenAI/Gemini 切詞 + LCS 檢查
+        // ====================================================================
+        QueryPreprocessResult aiResult = phase1AiService.preprocess(query);
+        long afterPhase1 = System.nanoTime();
 
+        // 依偵測到的語言，組出本次要用的關鍵字詞庫（使用者切詞 + 預設正向/負向關鍵字）
         List<String> queryTerms = aiResult.termStrings();
         List<KeywordDefinition> keywords = keywordCatalog.buildKeywordsForQuery(
                 queryTerms,
@@ -92,135 +100,131 @@ public class SearchOrchestrator {
         Set<String> queryTermSet = new LinkedHashSet<>(queryTerms);
         Set<String> topicCapTerms = keywordCatalog.getTopicCapTerms();
 
-        // Phase 2 & 3: Direct 3C search OR Fast 2-Stage Degradation (Stage 1 手機 -> Stage 2 parallel 3C/科技/非科技)
+        // ====================================================================
+        // Phase 2 & Phase 3｜快速兩階段 3C 降級搜尋 + 2 層 WebTree 抓頁計分
+        // ====================================================================
         List<TierQuery> tierPlan = buildTierPlan(aiResult);
         Map<String, WebTree> treesByUrl = new LinkedHashMap<>();
-        Set<String> blockedHosts = ConcurrentHashMap.newKeySet();
-        List<SearchResponse.CandidateSnapshot> allCandidateSnapshots = new ArrayList<>();
+        Set<String> blockedHosts = ConcurrentHashMap.newKeySet(); // 記錄 403/429 網站，避免重複硬撞
+        List<SearchResponse.CandidateSnapshot> allCandidates = new ArrayList<>();
         List<SearchResponse.DegradationStep> degradationSteps = new ArrayList<>();
 
-        long searchNanos = 0L;
-        long scoringNanos = 0L;
-        String finalUsedQuery = aiResult.effectiveQuery();
+        long phase2SearchNanos = 0L;
+        long phase3ScoringNanos = 0L;
         int rankCounter = 0;
 
-        boolean isMockSinglePass = "mock".equals(provider.providerName());
+        // ---- Stage 1：直接搜（若本身是 3C），或先搜第 1 層「手機 + 關鍵字」 ----
         TierQuery stage1Tier = tierPlan.get(0);
 
-        // Stage 1: DIRECT_3C (if overall 3C) OR Tier 1 (手機 / 手机 / cellphone)
-        long s1SearchStart = System.nanoTime();
-        List<SearchCandidate> stage1Raw = provider.search(stage1Tier.query(), properties.maxResults());
-        searchNanos += (System.nanoTime() - s1SearchStart);
+        long tSearch1 = System.nanoTime();
+        List<SearchCandidate> stage1Raw = phase2SearchService.search(stage1Tier.query(), properties.maxResults());
+        phase2SearchNanos += (System.nanoTime() - tSearch1);
 
-        List<SearchCandidate> stage1Candidates = new ArrayList<>();
+        List<TaggedCandidate> stage1Batch = new ArrayList<>();
         for (SearchCandidate c : stage1Raw) {
-            String norm = normalizeUrl(c.url());
-            if (norm.isEmpty() || treesByUrl.containsKey(norm)) {
-                continue;
-            }
+            String urlKey = normalizeUrl(c.url());
+            if (urlKey.isEmpty() || treesByUrl.containsKey(urlKey)) continue;
             rankCounter++;
-            SearchCandidate sc = new SearchCandidate(c.title(), c.url(), c.snippet(), rankCounter);
-            stage1Candidates.add(sc);
-            treesByUrl.put(norm, null);
-            allCandidateSnapshots.add(new SearchResponse.CandidateSnapshot(
-                    rankCounter, stage1Tier.tierName(), c.title(), c.url()
-            ));
+            treesByUrl.put(urlKey, null); // 先佔位，避免重複抓同一個網址
+            SearchCandidate numbered = new SearchCandidate(c.title(), c.url(), c.snippet(), rankCounter);
+            stage1Batch.add(new TaggedCandidate(stage1Tier.tierName(), numbered));
+            allCandidates.add(new SearchResponse.CandidateSnapshot(rankCounter, stage1Tier.tierName(), c.title(), c.url()));
         }
 
-        long s1ScoreStart = System.nanoTime();
-        scoreCandidateBatch(stage1Candidates, stage1Tier.tierName(), keywords, queryTermSet, topicCapTerms, blockedHosts, treesByUrl);
-        scoringNanos += (System.nanoTime() - s1ScoreStart);
+        long tScore1 = System.nanoTime();
+        runPhase3ScoringBatch(stage1Batch, keywords, queryTermSet, topicCapTerms, blockedHosts, treesByUrl);
+        phase3ScoringNanos += (System.nanoTime() - tScore1);
 
-        int cumulative3cHits = count3cHits(treesByUrl.values());
-        boolean stoppedAtStage1 = aiResult.overallIs3c()
-                || cumulative3cHits >= properties.min3cResults()
-                || isMockSinglePass
+        // 檢查 Stage 1 累計找到幾筆「純硬體 3C 達標網頁」
+        int stage1Hits = count3cHits(treesByUrl.values());
+        boolean stopAtStage1 = aiResult.overallIs3c()
+                || stage1Hits >= properties.min3cResults()
                 || tierPlan.size() <= 1;
 
         degradationSteps.add(new SearchResponse.DegradationStep(
-                stage1Tier.tierName(),
-                stage1Tier.query(),
-                stage1Raw.size(),
-                stage1Candidates.size(),
-                cumulative3cHits,
-                stoppedAtStage1
+                stage1Tier.tierName(), stage1Tier.query(), stage1Raw.size(),
+                stage1Batch.size(), stage1Hits, stopAtStage1
         ));
-        finalUsedQuery = stage1Tier.query();
+        String finalUsedQuery = stage1Tier.query();
 
-        // Stage 2: When Stage 1 does not reach min3cResults, execute remaining Tavily queries in parallel,
-        // allocate balanced candidate slots (preserving 非科技 relevance), and score in one parallel batch.
-        if (!stoppedAtStage1) {
+        // ---- Stage 2：如果 Stage 1 還不夠 3C（例：清明上河圖、三角初華）----
+        // 把剩下的「3C、科技、非科技」一起平行送給 Tavily，合併成單一輪 Phase 3 爬蟲，大幅節省時間！
+        if (!stopAtStage1) {
             List<TierQuery> remainingTiers = tierPlan.subList(1, tierPlan.size());
-            long s2SearchStart = System.nanoTime();
-            List<CompletableFuture<List<SearchCandidate>>> searchFutures = remainingTiers.stream()
-                    .map(t -> CompletableFuture.supplyAsync(() -> provider.search(t.query(), properties.maxResults()), executor))
-                    .toList();
-            List<List<SearchCandidate>> stage2RawResults = searchFutures.stream()
-                    .map(CompletableFuture::join)
-                    .toList();
-            searchNanos += (System.nanoTime() - s2SearchStart);
 
+            // 1) 平行呼叫 Tavily
+            long tSearch2 = System.nanoTime();
+            List<CompletableFuture<List<SearchCandidate>>> searchFutures = new ArrayList<>();
+            for (TierQuery t : remainingTiers) {
+                searchFutures.add(CompletableFuture.supplyAsync(
+                        () -> phase2SearchService.search(t.query(), properties.maxResults()), executor
+                ));
+            }
+            List<List<SearchCandidate>> stage2RawList = new ArrayList<>();
+            for (CompletableFuture<List<SearchCandidate>> f : searchFutures) {
+                stage2RawList.add(f.join());
+            }
+            phase2SearchNanos += (System.nanoTime() - tSearch2);
+
+            // 2) 平均分配名額（3C 最多 2 站、科技最多 2 站、剩餘名額都給非科技原文，總上限 10 站）
             List<TaggedCandidate> stage2Batch = new ArrayList<>();
             Map<String, Integer> addedPerTier = new LinkedHashMap<>();
 
-            for (int tIdx = 0; tIdx < remainingTiers.size(); tIdx++) {
-                TierQuery tier = remainingTiers.get(tIdx);
-                List<SearchCandidate> raw = stage2RawResults.get(tIdx);
-                boolean isLastTier = (tIdx == remainingTiers.size() - 1);
-                int tierCap = isLastTier
-                        ? Math.max(4, STAGE2_MAX_TOTAL_SITES - stage2Batch.size())
-                        : (tIdx == 0 ? STAGE2_3C_CAP : STAGE2_TECH_CAP);
+            for (int i = 0; i < remainingTiers.size(); i++) {
+                TierQuery tier = remainingTiers.get(i);
+                List<SearchCandidate> raw = stage2RawList.get(i);
+                boolean isLastTier = (i == remainingTiers.size() - 1);
+
+                int tierCap;
+                if (isLastTier) {
+                    tierCap = Math.max(4, STAGE2_MAX_TOTAL_SITES - stage2Batch.size());
+                } else {
+                    tierCap = (i == 0) ? STAGE2_3C_CAP : STAGE2_TECH_CAP;
+                }
 
                 int added = 0;
                 for (SearchCandidate c : raw) {
-                    if (added >= tierCap || stage2Batch.size() >= STAGE2_MAX_TOTAL_SITES) {
-                        break;
-                    }
-                    String norm = normalizeUrl(c.url());
-                    if (norm.isEmpty() || treesByUrl.containsKey(norm)) {
-                        continue;
-                    }
+                    if (added >= tierCap || stage2Batch.size() >= STAGE2_MAX_TOTAL_SITES) break;
+                    String urlKey = normalizeUrl(c.url());
+                    if (urlKey.isEmpty() || treesByUrl.containsKey(urlKey)) continue;
                     rankCounter++;
-                    SearchCandidate sc = new SearchCandidate(c.title(), c.url(), c.snippet(), rankCounter);
-                    treesByUrl.put(norm, null);
-                    stage2Batch.add(new TaggedCandidate(tier.tierName(), sc));
-                    allCandidateSnapshots.add(new SearchResponse.CandidateSnapshot(
-                            rankCounter, tier.tierName(), c.title(), c.url()
-                    ));
+                    treesByUrl.put(urlKey, null);
+                    SearchCandidate numbered = new SearchCandidate(c.title(), c.url(), c.snippet(), rankCounter);
+                    stage2Batch.add(new TaggedCandidate(tier.tierName(), numbered));
+                    allCandidates.add(new SearchResponse.CandidateSnapshot(rankCounter, tier.tierName(), c.title(), c.url()));
                     added++;
                 }
                 addedPerTier.put(tier.tierName(), added);
             }
 
-            long s2ScoreStart = System.nanoTime();
-            scoreTaggedBatch(stage2Batch, keywords, queryTermSet, topicCapTerms, blockedHosts, treesByUrl);
-            scoringNanos += (System.nanoTime() - s2ScoreStart);
+            // 3) 全部 Stage 2 站點合併做一次平行 Phase 3 爬樹計分
+            long tScore2 = System.nanoTime();
+            runPhase3ScoringBatch(stage2Batch, keywords, queryTermSet, topicCapTerms, blockedHosts, treesByUrl);
+            phase3ScoringNanos += (System.nanoTime() - tScore2);
 
             int total3cHits = count3cHits(treesByUrl.values());
-            for (int tIdx = 0; tIdx < remainingTiers.size(); tIdx++) {
-                TierQuery tier = remainingTiers.get(tIdx);
-                boolean isLast = (tIdx == remainingTiers.size() - 1);
+            for (int i = 0; i < remainingTiers.size(); i++) {
+                TierQuery tier = remainingTiers.get(i);
+                boolean isLast = (i == remainingTiers.size() - 1);
                 degradationSteps.add(new SearchResponse.DegradationStep(
-                        tier.tierName(),
-                        tier.query(),
-                        stage2RawResults.get(tIdx).size(),
-                        addedPerTier.getOrDefault(tier.tierName(), 0),
-                        total3cHits,
-                        isLast
+                        tier.tierName(), tier.query(), stage2RawList.get(i).size(),
+                        addedPerTier.getOrDefault(tier.tierName(), 0), total3cHits, isLast
                 ));
             }
-            String fallbackQuery = remainingTiers.get(remainingTiers.size() - 1).query();
-            finalUsedQuery = stage1Tier.query() + " → " + fallbackQuery;
+            String lastQuery = remainingTiers.get(remainingTiers.size() - 1).query();
+            finalUsedQuery = stage1Tier.query() + " → " + lastQuery;
         }
-        treesByUrl.values().removeIf(java.util.Objects::isNull);
+        treesByUrl.values().removeIf(Objects::isNull);
 
-        // Phase 4: MaxHeap Top-K ranking + derived keywords
-        long rStart = System.nanoTime();
-        List<WebTree> rankedTrees = rankingService.rank(new ArrayList<>(treesByUrl.values()), topK);
-        List<String> derived = keywordDeriver.derive(rankedTrees, aiResult.rawQuery());
-        long rEnd = System.nanoTime();
+        // ====================================================================
+        // Phase 4｜手寫 MaxHeap Top-K 排名 + LCS 相關詞推薦 + 整理回傳結果
+        // ====================================================================
+        long tPhase4Start = System.nanoTime();
+        List<WebTree> rankedTrees = phase4RankingService.rank(new ArrayList<>(treesByUrl.values()), topK);
+        List<String> relatedKeywords = phase4KeywordDeriver.derive(rankedTrees, aiResult.rawQuery());
+        long endAll = System.nanoTime();
 
-        List<SearchResponse.RankedSiteResult> results = buildResultDtos(rankedTrees);
+        List<SearchResponse.RankedSiteResult> results = buildResultList(rankedTrees);
 
         SearchResponse.AiPreprocessSummary aiSummary = new SearchResponse.AiPreprocessSummary(
                 aiResult.detectedLanguage().label(),
@@ -237,84 +241,80 @@ public class SearchOrchestrator {
         );
 
         SearchResponse.DebugTrace debugTrace = new SearchResponse.DebugTrace(
-                toMs(rEnd - t0),
-                toMs(t1 - t0),
-                toMs(searchNanos),
-                toMs(scoringNanos),
-                toMs(rEnd - rStart),
-                allCandidateSnapshots.size(),
+                toMs(endAll - startAll),
+                toMs(afterPhase1 - startAll),
+                toMs(phase2SearchNanos),
+                toMs(phase3ScoringNanos),
+                toMs(endAll - tPhase4Start),
+                allCandidates.size(),
                 keywords.size(),
                 List.copyOf(queryTermSet),
                 degradationSteps,
-                allCandidateSnapshots
+                allCandidates
         );
 
-        return new SearchResponse(aiResult.rawQuery(), provider.providerName(), derived, results, null, aiSummary, debugTrace);
+        return new SearchResponse(
+                aiResult.rawQuery(),
+                phase2SearchService.providerName(),
+                relatedKeywords,
+                results,
+                null,
+                aiSummary,
+                debugTrace
+        );
     }
 
+    /** 【Phase 2 規劃】3C 查詢直接搜；非 3C 查詢準備「手機 → 3C → 科技 → 非科技」4 層 */
     private List<TierQuery> buildTierPlan(QueryPreprocessResult aiResult) {
         String joined = String.join(" ", aiResult.termStrings()).trim();
-        if (joined.isEmpty()) {
-            joined = aiResult.rawQuery();
-        }
+        if (joined.isEmpty()) joined = aiResult.rawQuery();
+
         if (aiResult.overallIs3c()) {
             return List.of(new TierQuery("DIRECT_3C", joined));
         }
 
+        // 如果 AI 找到 3C 撞名焦點（例如「馬里亞納」），前 3 層先用焦點詞去搜
         String target = (aiResult.focusTerm() != null && !aiResult.focusTerm().isBlank())
                 ? aiResult.focusTerm()
                 : joined;
 
-        List<String> prefixes = keywordCatalog.getDegradationPrefixes(aiResult.detectedLanguage());
-        List<TierQuery> plan = new ArrayList<>(4);
-        for (String prefix : prefixes) {
+        List<TierQuery> plan = new ArrayList<>();
+        for (String prefix : keywordCatalog.getDegradationPrefixes(aiResult.detectedLanguage())) {
             plan.add(new TierQuery(prefix, prefix + " " + target));
         }
         plan.add(new TierQuery("非科技", aiResult.rawQuery()));
         return plan;
     }
 
-    private void scoreCandidateBatch(
-            List<SearchCandidate> candidates,
-            String tierName,
+    /** 【Phase 3 批次平行計分】把這一批網站同時交給 Virtual Threads 去爬樹與計分 */
+    private void runPhase3ScoringBatch(
+            List<TaggedCandidate> batch,
             List<KeywordDefinition> keywords,
             Set<String> queryTermSet,
             Set<String> topicCapTerms,
             Set<String> blockedHosts,
             Map<String, WebTree> treesByUrl
     ) {
-        if (candidates.isEmpty()) return;
-        List<TaggedCandidate> tagged = candidates.stream()
-                .map(c -> new TaggedCandidate(tierName, c))
-                .toList();
-        scoreTaggedBatch(tagged, keywords, queryTermSet, topicCapTerms, blockedHosts, treesByUrl);
-    }
+        if (batch.isEmpty()) return;
 
-    private void scoreTaggedBatch(
-            List<TaggedCandidate> candidates,
-            List<KeywordDefinition> keywords,
-            Set<String> queryTermSet,
-            Set<String> topicCapTerms,
-            Set<String> blockedHosts,
-            Map<String, WebTree> treesByUrl
-    ) {
-        if (candidates.isEmpty()) return;
-        List<CompletableFuture<ScoredCandidate>> futures = new ArrayList<>(candidates.size());
-        for (TaggedCandidate tc : candidates) {
+        List<CompletableFuture<ScoredCandidate>> futures = new ArrayList<>();
+        for (TaggedCandidate item : batch) {
             futures.add(CompletableFuture.supplyAsync(() -> {
-                WebTree tree = siteScoringService.buildAndScoreSite(
-                        tc.candidate(), keywords, queryTermSet, topicCapTerms, blockedHosts
+                WebTree tree = phase3SiteScoringService.buildAndScoreSite(
+                        item.candidate(), keywords, queryTermSet, topicCapTerms, blockedHosts
                 );
-                tree.setSourceTier(tc.tierName());
-                return new ScoredCandidate(normalizeUrl(tc.candidate().url()), tree);
+                tree.setSourceTier(item.tierName());
+                return new ScoredCandidate(normalizeUrl(item.candidate().url()), tree);
             }, executor));
         }
+
         for (CompletableFuture<ScoredCandidate> f : futures) {
-            ScoredCandidate sc = f.join();
-            treesByUrl.put(sc.urlKey(), sc.tree());
+            ScoredCandidate done = f.join();
+            treesByUrl.put(done.urlKey(), done.tree());
         }
     }
 
+    /** 數看看目前有幾個網頁達到「硬體 3C」標準（純硬體分 >= 15 且命中 >= 3 種硬體詞） */
     private int count3cHits(Iterable<WebTree> trees) {
         int hits = 0;
         for (WebTree t : trees) {
@@ -327,50 +327,33 @@ public class SearchOrchestrator {
         return hits;
     }
 
-    private static List<SearchResponse.RankedSiteResult> buildResultDtos(List<WebTree> rankedTrees) {
-        List<SearchResponse.RankedSiteResult> results = new ArrayList<>(rankedTrees.size());
+    /** 把排完名的 WebTree 轉成前端 JSON 格式 */
+    private static List<SearchResponse.RankedSiteResult> buildResultList(List<WebTree> rankedTrees) {
+        List<SearchResponse.RankedSiteResult> results = new ArrayList<>();
         for (int i = 0; i < rankedTrees.size(); i++) {
             WebTree tree = rankedTrees.get(i);
             WebPageResult root = tree.getRoot().getPage();
-            List<WebNode> subnodes = tree.getAllSubpageNodes();
-            List<SearchResponse.SubpageSummary> subpages = subnodes.stream()
-                    .map(n -> new SearchResponse.SubpageSummary(
-                            n.getDepth(),
-                            n.getPage().title(),
-                            n.getPage().url(),
-                            n.getPage().pageScore(),
-                            n.getDecayedContribution(),
-                            n.getPage().fetched(),
-                            n.getPage().fetchError()
-                    ))
-                    .toList();
+
+            List<SearchResponse.SubpageSummary> subpages = new ArrayList<>();
+            for (WebNode n : tree.getAllSubpageNodes()) {
+                subpages.add(new SearchResponse.SubpageSummary(
+                        n.getDepth(), n.getPage().title(), n.getPage().url(),
+                        n.getPage().pageScore(), n.getDecayedContribution(),
+                        n.getPage().fetched(), n.getPage().fetchError()
+                ));
+            }
 
             WebTree.ScoreBreakdown bd = tree.getScoreBreakdown();
-            SearchResponse.ScoreBreakdownSummary breakdownSummary = bd == null ? null : new SearchResponse.ScoreBreakdownSummary(
-                    bd.treeScore(),
-                    bd.hardware3cScore(),
-                    bd.marketingDiscount(),
-                    bd.negativeDistinctCount(),
-                    bd.queryCapTriggered(),
-                    bd.positiveCapTriggered(),
-                    bd.sourceTier()
+            SearchResponse.ScoreBreakdownSummary breakdown = (bd == null) ? null : new SearchResponse.ScoreBreakdownSummary(
+                    bd.treeScore(), bd.hardware3cScore(), bd.marketingDiscount(),
+                    bd.negativeDistinctCount(), bd.queryCapTriggered(), bd.positiveCapTriggered(), bd.sourceTier()
             );
 
             results.add(new SearchResponse.RankedSiteResult(
-                    i + 1,
-                    tree.getSearchRank(),
-                    root.title(),
-                    root.url(),
-                    tree.getFinalScore(),
-                    root.pageScore(),
-                    root.titleScore(),
-                    subpages.size(),
-                    root.fetched(),
-                    root.fetchError(),
-                    root.snippet(),
-                    breakdownSummary,
-                    root.matches(),
-                    subpages
+                    i + 1, tree.getSearchRank(), root.title(), root.url(),
+                    tree.getFinalScore(), root.pageScore(), root.titleScore(),
+                    subpages.size(), root.fetched(), root.fetchError(),
+                    root.snippet(), breakdown, root.matches(), subpages
             ));
         }
         return results;
@@ -381,9 +364,7 @@ public class SearchOrchestrator {
         String u = url.trim().toLowerCase(Locale.ROOT);
         int hash = u.indexOf('#');
         if (hash >= 0) u = u.substring(0, hash);
-        while (u.endsWith("/")) {
-            u = u.substring(0, u.length() - 1);
-        }
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
         return u;
     }
 

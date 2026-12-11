@@ -5,10 +5,10 @@ import com.example.search.model.KeywordDefinition;
 import com.example.search.model.KeywordMatch;
 import com.example.search.model.SearchCandidate;
 import com.example.search.model.WebTree;
-import com.example.search.service.JsoupPageFetcher;
-import com.example.search.service.PageFetcher;
-import com.example.search.service.SiteScoringService;
-import com.example.search.service.WordCounter;
+import com.example.search.phase3.JsoupPageFetcher;
+import com.example.search.phase3.PageFetcher;
+import com.example.search.phase3.SiteScoringService;
+import com.example.search.phase3.WordCounter;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -103,13 +103,12 @@ class WordCounterAndJsoupTest {
     }
 
     @Test
-    void crawlsThreeSubpageLayersWithDepthDecayAndDeduplication() {
+    void crawlsTwoSubpageLayersWithDepthDecayAndDeduplication() {
         Map<String, PageFetcher.FetchedPage> pages = Map.of(
                 "https://site.test/root", new PageFetcher.FetchedPage("Root", "散熱", List.of("https://site.test/l1")),
                 "https://site.test/l1", new PageFetcher.FetchedPage("L1", "散熱", List.of("https://site.test/l2", "https://site.test/root")),
                 "https://site.test/l2", new PageFetcher.FetchedPage("L2", "散熱", List.of("https://site.test/l3")),
-                "https://site.test/l3", new PageFetcher.FetchedPage("L3", "散熱", List.of("https://site.test/l4")),
-                "https://site.test/l4", new PageFetcher.FetchedPage("L4", "散熱", List.of())
+                "https://site.test/l3", new PageFetcher.FetchedPage("L3", "散熱", List.of())
         );
         PageFetcher stubFetcher = (url, title, snippet, maxLinks) -> pages.get(url);
         SiteScoringService service = new SiteScoringService(stubFetcher, wordCounter, props);
@@ -120,9 +119,9 @@ class WordCounterAndJsoupTest {
                 Set.of()
         );
 
-        assertThat(tree.getAllSubpageNodes()).hasSize(3);
-        assertThat(tree.getAllSubpageNodes()).extracting(n -> n.getDepth()).containsExactly(1, 2, 3);
-        assertThat(tree.getTotalScore()).isCloseTo(15.0, within(1e-6));
+        assertThat(tree.getAllSubpageNodes()).hasSize(2);
+        assertThat(tree.getAllSubpageNodes()).extracting(n -> n.getDepth()).containsExactly(1, 2);
+        assertThat(tree.getTotalScore()).isCloseTo(14.0, within(1e-6));
         service.shutdown();
     }
 }

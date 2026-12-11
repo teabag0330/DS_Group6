@@ -15,15 +15,15 @@
 使用者輸入查詢（例：馬里亞納海溝 / 電競筆電推薦 / 清明上河圖）
    │
    ▼
-Phase 1｜語言偵測 + Gemini Flash-Lite（OpenAI gpt-4o-mini 備援）切詞與 LCS 驗證
+Phase 1｜語言偵測 + OpenAI gpt-4o-mini（Gemini Flash-Lite 備援）切詞與 LCS 驗證
    ├── 1. Big5 / GB2312 / Latin 偵測語系（繁中 / 簡中 / 英文）
-   ├── 2. 優先呼叫 Gemini Flash-Lite（單次 2500ms 逾時保護），失敗或逾時自動切換 OpenAI gpt-4o-mini
+   ├── 2. 優先呼叫 OpenAI gpt-4o-mini（單次 3500ms 逾時保護），失敗或逾時自動切換 Gemini Flash-Lite
    ├── 3. 嚴格區分 3C／非 3C（如人名、地名、學校、動漫、畫作），並擷取 3C 撞名焦點 focus_term（如 馬里亞納）
    ├── 4. 字元級 LCS 相似度 >= 2/3（不足最多重試 2 次）
-   └── 5. 總時間超過 aiTimeoutMs (5000ms) / 失敗 / 無金鑰 → 降級採用空白切詞
+   └── 5. 總時間超過 aiTimeoutMs (7500ms) / 失敗 / 無金鑰 → 降級採用空白切詞
    │
    ▼
-Phase 2 & 3｜快速兩階段 3C 降級檢索 + 三層 WebTree 計分
+Phase 2 & 3｜快速兩階段 3C 降級檢索 + 兩層 WebTree 計分
    ├── overall_is_3c = true  → 直接搜尋（DIRECT_3C）
    ├── overall_is_3c = false → 快速兩階段降級：
    │     ├── Stage 1：先搜尋第 1 層「手機 / 手机 / cellphone」（若有 focus_term 則以其聚焦）
@@ -31,7 +31,7 @@ Phase 2 & 3｜快速兩階段 3C 降級檢索 + 三層 WebTree 計分
    │     └── Stage 2：若 Stage 1 未達標，平行發出「3C、科技、非科技」Tavily 搜尋並單輪計分
    ├── Virtual Threads 站點平行抓取；Jsoup 清除 <script>、<style>、<noscript>、<nav>、<footer>
    ├── 同次搜尋內遇到 HTTP 403 / 429 網域短路改用 snippet；單頁上限 512KB、連線/讀取 2s/3s
-   ├── 第 0 層主頁成功且非多負向營銷頁時，在 SUBPAGE_BUDGET_MS (2800ms) 內爬取最多 3 層子網頁（扇出 2,1,1，單站最多 5 頁）
+   ├── 第 0 層主頁成功且非多負向營銷頁時，在 SUBPAGE_BUDGET_MS (2800ms) 內爬取最多 2 層子網頁（扇出 2,1，單站最多 5 頁）
    └── WordCounter（indexOf 零 Regex 邊界比對 + KeywordList 單向 Linked List）單頁計分 + WebTree 後序深度衰減 0.4^depth
    │
    ▼
@@ -47,14 +47,15 @@ Phase 4｜手寫 MaxHeap Top-K + LCS 相關詞推薦 + Debug 拆解
 
 | 層級 | 檔案 | 職責（課堂解說重點） |
 | :--- | :--- | :--- |
-| **資料結構核心** | `app/.../model/Keyword.java`<br>`app/.../model/KeywordNode.java`<br>`app/.../model/KeywordList.java` | **手寫單向 Linked List**：依 `\|score\|` 插入排序儲存網頁命中關鍵字 |
-| **多層網站樹** | `app/.../model/WebNode.java`<br>`app/.../model/WebTree.java` | **3 層多叉樹**：後序遍歷累加（套用 `0.4^depth` 深度衰減）、前序蒐集全文 |
-| **最大堆積** | `app/.../model/MaxHeap.java`<br>`app/.../service/RankingService.java` | **手寫完全二元最大堆積**：`heapifyUp` / `heapifyDown` / `extractMax` 取 Top-K |
-| **相關詞 LCS** | `app/.../service/LcsSuggester.java`<br>`app/.../service/KeywordDeriver.java` | **動態規劃 Longest Common Substring**：移除 2/3 門檻查詢字後跨站標題配對 |
-| **語系與詞庫** | `app/.../config/QueryLanguage.java`<br>`app/.../config/KeywordCatalog.java`<br>`app/.../resources/keywords.json` | 偵測繁中／簡中／英文，統一 JSON 管理三語詞庫、晶片詞、心得詞、主題詞與負向詞 |
-| **AI 前處理** | `app/.../service/GeminiQueryService.java` | Gemini Flash-Lite + OpenAI `gpt-4o-mini` 備援切詞、3C 判斷、LCS 驗證與 5000ms 計時器 |
-| **抓頁與計分** | `app/.../service/JsoupPageFetcher.java`<br>`app/.../service/WordCounter.java`<br>`app/.../service/SiteScoringService.java` | 清除頁首頁尾抓正文、403/429 短路、限時 3 層 BFS 爬樹、單頁上限與營銷折扣計分 |
-| **主控與介面** | `app/.../service/SearchOrchestrator.java`<br>`app/.../controller/SearchController.java`<br>`app/.../resources/static/index.html` | Virtual Threads 平行排程、兩階段降級控制、`/api/search` 介面、Phase 1～4 Debug 面板 |
+| **資料結構核心** | `app/.../model/Keyword.java`<br>`app/.../model/KeywordNode.java`<br>`app/.../model/KeywordList.java` | **【Phase 3 核心】手寫單向 Linked List**：依 `\|score\|` 插入排序儲存網頁命中關鍵字 |
+| **多層網站樹** | `app/.../model/WebNode.java`<br>`app/.../model/WebTree.java` | **【Phase 3 核心】2 層多叉樹**：後序遍歷累加（套用 `0.4^depth` 深度衰減）、前序蒐集全文 |
+| **最大堆積** | `app/.../model/MaxHeap.java` | **【Phase 4 核心】手寫完全二元最大堆積**：`heapifyUp` / `heapifyDown` / `extractMax` 取 Top-K |
+| **共用設定與詞庫** | `app/.../config/QueryLanguage.java`<br>`app/.../config/KeywordCatalog.java`<br>`app/.../config/SearchProperties.java`<br>`app/.../resources/keywords.json` | 偵測繁中／簡中／英文，統一 JSON 管理三語詞庫、晶片詞、心得詞、主題詞與負向詞 |
+| **Phase 1 前處理** | `app/.../phase1/GeminiQueryService.java` | OpenAI `gpt-4o-mini` + Gemini Flash-Lite 備援切詞、嚴格 3C 判斷、LCS 驗證與 7500ms 計時器 |
+| **Phase 2 搜尋檢索** | `app/.../phase2/TavilySearchProvider.java` | 呼叫 Tavily Search API 取得候選網址並去除重複網址與重複標題 |
+| **Phase 3 爬樹計分** | `app/.../phase3/PageFetcher.java`<br>`app/.../phase3/JsoupPageFetcher.java`<br>`app/.../phase3/WordCounter.java`<br>`app/.../phase3/SiteScoringService.java` | 清除頁首頁尾抓正文、403/429 短路、限時 2 層 BFS 爬樹、單頁上限與營銷折扣計分 |
+| **Phase 4 排名推薦** | `app/.../phase4/RankingService.java`<br>`app/.../phase4/LcsSuggester.java`<br>`app/.../phase4/KeywordDeriver.java` | MaxHeap 取 Top-K、跨站標題 DP 最長共同子字串（LCS）推薦與內文高頻詞補位 |
+| **總指揮與介面** | `app/.../service/SearchOrchestrator.java`<br>`app/.../controller/SearchController.java`<br>`app/.../resources/static/index.html` | 依序串起 Phase 1～4、Virtual Threads 兩階段降級、`/api/search` 介面與 Debug 面板 |
 
 ---
 
@@ -85,11 +86,11 @@ Phase 4｜手寫 MaxHeap Top-K + LCS 相關詞推薦 + Debug 拆解
 - `SERVER_ARCHITECTURE.md`：本系統架構與演算法說明文件
 - `tools/`：獨立存放測試與調校工具（含 `benchmark-4queries.ps1`、`ITERATION_GOAL.md`、`ITERATION_LOG.md`），與正式 Demo 分離
 
-### 金鑰設定（未設定時自動降級，不影響啟動）
+### 金鑰設定
 複製 `app/src/main/resources/secrets.properties.example` 為 `app/src/main/resources/secrets.properties`（已列入 `.gitignore`）：
-- `tavily.apiKey=...`（未設定時自動走 `MockSearchProvider`）
-- `gemini.apiKey=...`（Phase 1 主模型；未設定或失敗時可自動切換 OpenAI，皆無則降級為空白切詞）
-- `openai.apiKey=...`（Phase 1 備援模型 `gpt-4o-mini`）
+- `tavily.apiKey=...`（必填，Phase 2 搜尋來源）
+- `openai.apiKey=...`（選填，Phase 1 主模型 `gpt-4o-mini`；未設定或失敗時可自動切換 Gemini，皆無則降級為空白切詞）
+- `gemini.apiKey=...`（選填，Phase 1 備援模型 `gemini-flash-lite-latest`）
 
 ### Windows PowerShell 執行指令
 ```powershell
@@ -115,7 +116,7 @@ bash run.sh
 
 | 成員 | 負責部分 | 對應模組 |
 | :--- | :--- | :--- |
-| **林宏歷** | 前端頁面與 Demo | `index.html`（排名結果、可展開 Phase 1～4 Debug 面板、3 層子網頁展開） |
-| **李兆恩** | 搜尋來源、AI 與 API | `GeminiQueryService`（Gemini + OpenAI 備援）、`TavilySearchProvider`、`MockSearchProvider`、`SearchController` |
-| **施舜寶** | 抓網頁與多語關鍵字詞庫 | `JsoupPageFetcher`、`WordCounter`、`QueryLanguage`、`keywords.json` |
-| **吳敘辰** | 資料結構與主流程 | `KeywordList`、`WebTree`、`MaxHeap`、`RankingService`、`LcsSuggester`、`KeywordDeriver`、`SearchOrchestrator` |
+| **林宏歷** | 前端頁面與 Demo | `index.html`（排名結果、可展開 Phase 1～4 Debug 面板、2 層子網頁展開） |
+| **李兆恩** | 搜尋來源、AI 與 API | `phase1/GeminiQueryService`（OpenAI + Gemini 備援）、`phase2/TavilySearchProvider`、`controller/SearchController` |
+| **施舜寶** | 抓網頁與多語關鍵字詞庫 | `phase3/JsoupPageFetcher`、`phase3/WordCounter`、`config/QueryLanguage`、`keywords.json` |
+| **吳敘辰** | 資料結構與主流程 | `model/KeywordList`、`model/WebTree`、`model/MaxHeap`、`phase4/RankingService`、`phase4/LcsSuggester`、`phase4/KeywordDeriver`、`service/SearchOrchestrator` |

@@ -16,9 +16,9 @@ if errorlevel 1 (
 
 if not exist "src\main\resources\secrets.properties" (
     if "%TAVILY_API_KEY%"=="" (
-        echo [INFO] src\main\resources\secrets.properties not found.
-        echo        Running in Mock mode. To use live Tavily/Gemini APIs, copy
-        echo        src\main\resources\secrets.properties.example to secrets.properties.
+        echo [WARN] src\main\resources\secrets.properties not found.
+        echo        Please copy src\main\resources\secrets.properties.example to secrets.properties
+        echo        and fill in tavily.apiKey ^(plus optional gemini.apiKey / openai.apiKey^).
         echo.
     )
 )

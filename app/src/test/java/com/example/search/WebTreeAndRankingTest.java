@@ -6,7 +6,7 @@ import com.example.search.model.MaxHeap;
 import com.example.search.model.WebNode;
 import com.example.search.model.WebPageResult;
 import com.example.search.model.WebTree;
-import com.example.search.service.RankingService;
+import com.example.search.phase4.RankingService;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

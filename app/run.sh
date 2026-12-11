@@ -12,9 +12,9 @@ if ! command -v java >/dev/null 2>&1; then
 fi
 
 if [ ! -f "src/main/resources/secrets.properties" ] && [ -z "${TAVILY_API_KEY:-}" ]; then
-    echo "[INFO] src/main/resources/secrets.properties not found."
-    echo "       Running in Mock mode. To use live Tavily/Gemini/OpenAI APIs, copy"
-    echo "       src/main/resources/secrets.properties.example to secrets.properties."
+    echo "[WARN] src/main/resources/secrets.properties not found."
+    echo "       Please copy src/main/resources/secrets.properties.example to secrets.properties"
+    echo "       and fill in tavily.apiKey (plus optional gemini.apiKey / openai.apiKey)."
     echo ""
 fi
 

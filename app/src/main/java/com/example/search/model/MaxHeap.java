@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 10 MaxHeap ｜ 自製陣列式完全二元最大堆積
+ * 【Phase 4 核心資料結構】自製陣列式完全二元最大堆積（MaxHeap）
  * 分數最高的 WebTree 在根節點；同分時原搜尋名次（searchRank）較前者優先。
  */
 public class MaxHeap {

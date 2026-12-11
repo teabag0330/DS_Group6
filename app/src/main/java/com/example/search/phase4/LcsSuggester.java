@@ -1,4 +1,4 @@
-package com.example.search.service;
+package com.example.search.phase4;
 
 import com.example.search.model.WebTree;
 
@@ -13,12 +13,14 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * LCS 相關詞推薦（整併自 BeatGoogle 的 LcsSuggester）：
- * 從排名前幾名的不同網站標題中，找出「跨站重複出現、但使用者未輸入」的連續詞彙：
- * 1. 全形轉半形、轉小寫，空白與標點換成分隔符號
- * 2. 使用者輸入依空白切詞；與標題的最長共同子字串 >= ceil(詞長 * 2/3) 時刪除（換成分隔符號）
- * 3. 不同網站的標題兩兩做 Longest Common Substring（不跨分隔符號、不截斷英文單字）
- * 4. 至少出現在 MIN_SITES 個不同網站、且非使用者輸入一部分的詞，依網站數與詞長排序取前 N 名
+ * ============================================================================
+ * 【Phase 4】LCS 相關詞推薦（課堂動態規劃核心演算法）
+ * ============================================================================
+ * 從排名前 10 名的不同網站標題中，找出「很多網站標題都有出現、但使用者沒輸入」的連續詞彙：
+ *   1. 前處理：全形轉半形、轉小寫，把空白與標點換成分隔符號「｜」。
+ *   2. 移除原查詢字：用 LCS 找出標題內長度 >= ceil(字詞長 × 2/3) 的段落並換成「｜」。
+ *   3. 跨站配對：不同網站的標題兩兩跑 Longest Common Substring（長度 >= 2、不切斷英文單字）。
+ *   4. 篩選排序：至少出現在 3 個不同網站標題中的詞，依「網站數多 → 詞較長」取前 N 名。
  */
 public final class LcsSuggester {
 
@@ -39,12 +41,8 @@ public final class LcsSuggester {
         List<String> titles = new ArrayList<>();
         List<String> hosts = new ArrayList<>();
         for (WebTree tree : rankedTrees) {
-            if (titles.size() >= MAX_TITLES) {
-                break;
-            }
-            if (tree == null || tree.getRoot() == null || tree.getRoot().getPage() == null) {
-                continue;
-            }
+            if (titles.size() >= MAX_TITLES) break;
+            if (tree == null || tree.getRoot() == null || tree.getRoot().getPage() == null) continue;
             titles.add(tree.getRoot().getPage().title());
             hosts.add(extractHost(tree.getRoot().getPage().url()));
         }
@@ -56,43 +54,37 @@ public final class LcsSuggester {
             return List.of();
         }
 
+        // Step 1：切出使用者查詢的每個字詞
         List<String> words = new ArrayList<>();
         for (String w : normalize(query).split(String.valueOf(SEP))) {
-            if (!w.isEmpty()) {
-                words.add(w);
-            }
+            if (!w.isEmpty()) words.add(w);
         }
         String queryJoined = String.join("", words);
 
-        List<String> cleaned = new ArrayList<>(titles.size());
+        // Step 2：從每個標題中刪除使用者原本輸入的查詢詞
+        List<String> cleaned = new ArrayList<>();
         for (String t : titles) {
             cleaned.add(removeQuery(normalize(t), words));
         }
 
+        // Step 3：不同網站的標題兩兩計算最長共同子字串（LCS）
         Set<String> candidates = new LinkedHashSet<>();
         for (int i = 0; i < cleaned.size(); i++) {
             for (int j = i + 1; j < cleaned.size(); j++) {
-                if (hosts.get(i).equals(hosts.get(j))) {
-                    continue;
-                }
+                if (hosts.get(i).equals(hosts.get(j))) continue;
                 String a = cleaned.get(i);
                 String b = cleaned.get(j);
                 Match m = lcs(a, b);
-                if (m.length() < MIN_LENGTH) {
-                    continue;
-                }
-                if (cutsWord(a, m.aStart(), m.length()) || cutsWord(b, m.bStart(), m.length())) {
-                    continue;
-                }
+                if (m.length() < MIN_LENGTH) continue;
+                if (cutsWord(a, m.aStart(), m.length()) || cutsWord(b, m.bStart(), m.length())) continue;
                 candidates.add(a.substring(m.aStart(), m.aStart() + m.length()));
             }
         }
 
+        // Step 4：統計每個候選詞出現在幾個不同網站，留下 >= MIN_SITES 個網站的詞並排序
         Map<String, Integer> siteCount = new LinkedHashMap<>();
         for (String term : candidates) {
-            if (queryJoined.contains(term)) {
-                continue;
-            }
+            if (queryJoined.contains(term)) continue;
             Set<String> sites = new HashSet<>();
             for (int i = 0; i < cleaned.size(); i++) {
                 if (cleaned.get(i).contains(term)) {
@@ -111,12 +103,11 @@ public final class LcsSuggester {
         return terms.size() > maxRelated ? List.copyOf(terms.subList(0, maxRelated)) : terms;
     }
 
+    /** 動態規劃（DP）：計算兩個字串不跨分隔符號的最長共同子字串 */
     static Match lcs(String a, String b) {
         int[] prev = new int[b.length() + 1];
         int[] cur = new int[b.length() + 1];
-        int best = 0;
-        int aEnd = 0;
-        int bEnd = 0;
+        int best = 0, aEnd = 0, bEnd = 0;
         for (int i = 1; i <= a.length(); i++) {
             char ca = a.charAt(i - 1);
             for (int j = 1; j <= b.length(); j++) {
@@ -148,9 +139,7 @@ public final class LcsSuggester {
             int need = threshold(w);
             while (true) {
                 Match m = lcs(w, sb.toString());
-                if (m.length() == 0 || m.length() < need) {
-                    break;
-                }
+                if (m.length() == 0 || m.length() < need) break;
                 for (int k = m.bStart(); k < m.bStart() + m.length(); k++) {
                     sb.setCharAt(k, SEP);
                 }
@@ -160,17 +149,12 @@ public final class LcsSuggester {
     }
 
     static String normalize(String s) {
-        if (s == null) {
-            return "";
-        }
+        if (s == null) return "";
         StringBuilder sb = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c == '　') {
-                c = ' ';
-            } else if (c >= '！' && c <= '～') {
-                c = (char) (c - 0xFEE0);
-            }
+            if (c == '　') c = ' ';
+            else if (c >= '！' && c <= '～') c = (char) (c - 0xFEE0);
             c = Character.toLowerCase(c);
             if (Character.isLetterOrDigit(c)) {
                 sb.append(c);
@@ -179,21 +163,15 @@ public final class LcsSuggester {
             }
         }
         int n = sb.length();
-        if (n > 0 && sb.charAt(n - 1) == SEP) {
-            sb.setLength(n - 1);
-        }
+        if (n > 0 && sb.charAt(n - 1) == SEP) sb.setLength(n - 1);
         return sb.toString().toLowerCase(Locale.ROOT);
     }
 
     static String extractHost(String url) {
-        if (url == null || url.isBlank()) {
-            return "";
-        }
+        if (url == null || url.isBlank()) return "";
         try {
             String host = URI.create(url.trim()).getHost();
-            if (host == null) {
-                return url.trim().toLowerCase(Locale.ROOT);
-            }
+            if (host == null) return url.trim().toLowerCase(Locale.ROOT);
             String lower = host.toLowerCase(Locale.ROOT);
             return lower.startsWith("www.") ? lower.substring(4) : lower;
         } catch (IllegalArgumentException e) {

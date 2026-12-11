@@ -314,7 +314,7 @@
         }
         input.value = q;
         btn.disabled = true;
-        statusEl.textContent = 'Phase 1 AI 前處理 → 搜尋引擎檢索 → 三層 WebTree 爬取與綜合評分中…';
+        statusEl.textContent = 'Phase 1 AI 前處理 → 搜尋引擎檢索 → 兩層 WebTree 爬取與綜合評分中…';
         debugDrawerEl.style.display = 'none';
         debugDrawerEl.innerHTML = '';
         derivedEl.innerHTML = '';
@@ -466,7 +466,7 @@
             p3.className = 'stage-card';
             const h3 = document.createElement('div');
             h3.className = 'stage-title';
-            h3.textContent = 'Phase 3｜三層 WebTree 爬取與 KeywordList 計分（耗時 ' + trace.scoringElapsedMs + ' ms｜載入關鍵字 ' + trace.keywordCatalogCount + ' 個）';
+            h3.textContent = 'Phase 3｜兩層 WebTree 爬取與 KeywordList 計分（耗時 ' + trace.scoringElapsedMs + ' ms｜載入關鍵字 ' + trace.keywordCatalogCount + ' 個）';
             const r3b = document.createElement('div');
             r3b.className = 'debug-row';
             r3b.textContent = '計分查詢詞：' + ((trace.queryTermsUsed || []).join('、') || '-');
@@ -614,7 +614,7 @@
                 sub.className = 'subpages';
                 const details = document.createElement('details');
                 const summary = document.createElement('summary');
-                summary.textContent = '展開 ' + r.subpageCount + ' 個同網域子網頁（最多 3 層，含深度衰減）';
+                summary.textContent = '展開 ' + r.subpageCount + ' 個同網域子網頁（最多 2 層，含深度衰減）';
                 details.appendChild(summary);
 
                 const ul = document.createElement('ul');

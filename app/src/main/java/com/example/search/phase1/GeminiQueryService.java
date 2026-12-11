@@ -1,4 +1,4 @@
-package com.example.search.service;
+package com.example.search.phase1;
 
 import com.example.search.config.KeywordCatalog;
 import com.example.search.config.QueryLanguage;
@@ -32,10 +32,14 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Phase 1 query preprocessor using Google AI Studio (Gemini Flash-Lite) with OpenAI (gpt-4o-mini) fallback:
- * detects query language, segments terms and checks strict 3C domain relevance,
- * validates consistency with LCS (>= threshold), enforces retries and total timeout,
- * and falls back gracefully to raw whitespace tokenization.
+ * ============================================================================
+ * 【Phase 1】查詢前處理：語言偵測 + AI 切詞與 3C 判斷 + LCS 檢查 + 逾時保底
+ * ============================================================================
+ * 流程步驟：
+ *   1. 先用 QueryLanguage 判斷使用者輸入是繁中、簡中還是英文。
+ *   2. 優先呼叫 OpenAI (gpt-4o-mini) 切詞並判斷是否屬於 3C；如果 OpenAI 未設定或失敗，自動改由 Gemini Flash-Lite 接手。
+ *   3. 用字元級 LCS（最長共同子序列）檢查 AI 切出來的字有沒有亂改原句，相似度不足 2/3 就重試（最多 2 次）。
+ *   4. 若全部超過計時器上限（7500ms）或沒設定金鑰，就直接用「空白切詞」保底，不影響後續搜尋。
  */
 @Service
 public class GeminiQueryService {
@@ -92,7 +96,7 @@ public class GeminiQueryService {
         );
     }
 
-    /** Constructor for deterministic unit testing with a mock GeminiClient. */
+    /** 給單元測試用的建構子：可以塞入假的 AI 回應來測 LCS 重試與逾時 */
     public GeminiQueryService(
             SearchProperties properties,
             KeywordCatalog keywordCatalog,
@@ -126,129 +130,24 @@ public class GeminiQueryService {
         this.openAiClient = openAiClient;
     }
 
-    private static String normalizeModelName(String model) {
-        if (model == null || model.isBlank()) {
-            return DEFAULT_MODEL;
-        }
-        String m = model.trim();
-        if (m.startsWith("models/")) {
-            m = m.substring("models/".length());
-        }
-        return m.isBlank() ? DEFAULT_MODEL : m;
-    }
-
-    private static GeminiClient createRestGeminiClient(
-            String resolvedModel,
-            String apiKey,
-            long timeoutMs,
-            ObjectMapper objectMapper
-    ) {
-        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        int timeout = (int) Math.min(2500L, Math.max(1000L, timeoutMs));
-        rf.setConnectTimeout(timeout);
-        rf.setReadTimeout(timeout);
-        RestClient client = RestClient.builder().requestFactory(rf).build();
-        String url = GEMINI_API_BASE + resolvedModel + ":generateContent";
-        String cleanKey = apiKey == null ? "" : apiKey.trim();
-
-        return prompt -> {
-            Map<String, Object> body = Map.of(
-                    "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt)))),
-                    "generationConfig", Map.of(
-                            "temperature", 0.1,
-                            "responseMimeType", "application/json"
-                    )
-            );
-            @SuppressWarnings("unchecked")
-            Map<String, Object> resp = client.post()
-                    .uri(url)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .header("x-goog-api-key", cleanKey)
-                    .body(body)
-                    .retrieve()
-                    .body(Map.class);
-            return extractTextFromGeminiResponse(resp, objectMapper);
-        };
-    }
-
-    private static GeminiClient createRestOpenAiClient(
-            String resolvedModel,
-            String apiKey,
-            long timeoutMs
-    ) {
-        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        int timeout = (int) Math.min(3500L, Math.max(1000L, timeoutMs));
-        rf.setConnectTimeout(timeout);
-        rf.setReadTimeout(timeout);
-        RestClient client = RestClient.builder().requestFactory(rf).build();
-        String cleanKey = apiKey.trim();
-
-        return prompt -> {
-            Map<String, Object> body = Map.of(
-                    "model", resolvedModel,
-                    "temperature", 0.1,
-                    "response_format", Map.of("type", "json_object"),
-                    "messages", List.of(
-                            Map.of("role", "system", "content", "Return ONLY valid JSON matching the user's schema."),
-                            Map.of("role", "user", "content", prompt)
-                    )
-            );
-            @SuppressWarnings("unchecked")
-            Map<String, Object> resp = client.post()
-                    .uri(OPENAI_API_URL)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .header("Authorization", "Bearer " + cleanKey)
-                    .body(body)
-                    .retrieve()
-                    .body(Map.class);
-            return extractTextFromOpenAiResponse(resp);
-        };
-    }
-
-    private static String extractTextFromOpenAiResponse(Map<String, Object> resp) {
-        if (resp == null) return "";
-        Object choicesObj = resp.get("choices");
-        if (!(choicesObj instanceof List<?> choices) || choices.isEmpty()) return "";
-        Object firstObj = choices.get(0);
-        if (!(firstObj instanceof Map<?, ?> choice)) return "";
-        Object msgObj = choice.get("message");
-        if (!(msgObj instanceof Map<?, ?> msg) || msg.get("content") == null) return "";
-        return msg.get("content").toString();
-    }
-
-    @SuppressWarnings("unchecked")
-    private static String extractTextFromGeminiResponse(Map<String, Object> resp, ObjectMapper mapper) {
-        if (resp == null) return "";
-        Object candidatesObj = resp.get("candidates");
-        if (!(candidatesObj instanceof List<?> candidates) || candidates.isEmpty()) return "";
-        Object firstObj = candidates.get(0);
-        if (!(firstObj instanceof Map<?, ?> first)) return "";
-        Object contentObj = first.get("content");
-        if (!(contentObj instanceof Map<?, ?> content)) return "";
-        Object partsObj = content.get("parts");
-        if (!(partsObj instanceof List<?> parts) || parts.isEmpty()) return "";
-        Object part0 = parts.get(0);
-        if (part0 instanceof Map<?, ?> partMap && partMap.get("text") != null) {
-            return partMap.get("text").toString();
-        }
-        try {
-            return mapper.writeValueAsString(part0);
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
+    // ------------------------------------------------------------------------
+    // Phase 1 主入口：接收原始查詢 → 輸出語言、切詞、是否為 3C、撞名焦點詞
+    // ------------------------------------------------------------------------
     public QueryPreprocessResult preprocess(String rawQuery) {
         long startNanos = System.nanoTime();
         String cleanQuery = rawQuery == null ? "" : rawQuery.trim();
+
+        // Step 1.1：偵測語言（繁中 / 簡中 / 英文）
         QueryLanguage lang = QueryLanguage.detect(cleanQuery);
 
+        // Step 1.2：如果 Gemini 和 OpenAI 都沒有可用金鑰，直接用空白切詞保底
         boolean geminiReady = enabled && !apiKey.isBlank() && geminiClient != null;
         boolean openAiReady = openAiClient != null;
         if (!geminiReady && !openAiReady) {
             return buildFallbackResult(cleanQuery, lang, 0, elapsedMs(startNanos), "NO_KEY_FALLBACK", 1.0, null);
         }
 
+        // Step 1.3：在背景執行 AI 呼叫並加上總計時器（aiTimeoutMs = 7500ms）
         AtomicInteger retriesUsed = new AtomicInteger(0);
         CompletableFuture<QueryPreprocessResult> future = CompletableFuture.supplyAsync(
                 () -> runAiWithLcsRetries(cleanQuery, lang, startNanos, retriesUsed),
@@ -277,6 +176,9 @@ public class GeminiQueryService {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // Step 1.4：呼叫 AI（OpenAI 優先，失敗換 Gemini）+ LCS 相似度驗證與重試
+    // ------------------------------------------------------------------------
     private QueryPreprocessResult runAiWithLcsRetries(
             String cleanQuery,
             QueryLanguage lang,
@@ -286,7 +188,8 @@ public class GeminiQueryService {
         int maxAttempts = 1 + properties.aiMaxRetries();
         double lastLcs = 0.0;
         String lastError = null;
-        boolean geminiReady = enabled && !apiKey.isBlank() && geminiClient != null;
+        boolean openAiAvailable = (openAiClient != null);
+        boolean geminiAvailable = enabled && !apiKey.isBlank() && geminiClient != null;
 
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             if (Thread.currentThread().isInterrupted()) {
@@ -298,26 +201,34 @@ public class GeminiQueryService {
             if (attempt > 0) {
                 retriesUsed.incrementAndGet();
             }
+
             try {
                 String prompt = buildPrompt(cleanQuery, attempt > 0);
                 String rawJson;
                 String usedModel = model;
-                if (geminiReady) {
+
+                // 先試 OpenAI (gpt-4o-mini)；如果失敗，立刻改叫 Gemini 備援（後續重試不再重踩失敗的 OpenAI）
+                if (openAiAvailable) {
                     try {
-                        rawJson = geminiClient.generateJson(prompt);
-                    } catch (Exception geminiEx) {
-                        if (openAiClient != null) {
-                            usedModel = "openai:" + openAiModel;
-                            rawJson = openAiClient.generateJson(prompt);
+                        usedModel = "openai:" + openAiModel;
+                        rawJson = openAiClient.generateJson(prompt);
+                    } catch (Exception openAiEx) {
+                        openAiAvailable = false;
+                        if (geminiAvailable) {
+                            usedModel = model;
+                            rawJson = geminiClient.generateJson(prompt);
                         } else {
-                            throw geminiEx;
+                            throw openAiEx;
                         }
                     }
+                } else if (geminiAvailable) {
+                    usedModel = model;
+                    rawJson = geminiClient.generateJson(prompt);
                 } else {
-                    usedModel = "openai:" + openAiModel;
-                    rawJson = openAiClient.generateJson(prompt);
+                    throw new IllegalStateException("沒有可用的 AI 用戶端");
                 }
 
+                // 解析 AI 回傳的 JSON
                 String jsonText = stripCodeFences(rawJson);
                 GeminiPayload payload = objectMapper.readValue(jsonText, GeminiPayload.class);
                 List<TermClassification> terms = normalizeTerms(payload);
@@ -326,10 +237,22 @@ public class GeminiQueryService {
                     continue;
                 }
 
-                String concat = String.join("", terms.stream().map(TermClassification::text).toList());
-                lastLcs = computeLcsSimilarity(cleanQuery, concat);
+                // 把切出來的字重新接起來，跟使用者原始輸入做 LCS 相似度檢查
+                StringBuilder concatBuilder = new StringBuilder();
+                for (TermClassification term : terms) {
+                    concatBuilder.append(term.text());
+                }
+                lastLcs = computeLcsSimilarity(cleanQuery, concatBuilder.toString());
+
+                // 相似度達標（>= 2/3）就採用這份切詞結果
                 if (lastLcs >= properties.lcsThreshold()) {
-                    boolean any3c = terms.stream().anyMatch(TermClassification::is3c);
+                    boolean any3c = false;
+                    for (TermClassification term : terms) {
+                        if (term.is3c()) {
+                            any3c = true;
+                            break;
+                        }
+                    }
                     boolean overall3c = Boolean.TRUE.equals(payload.overallIs3c()) || any3c;
                     String focusTerm = cleanFocusTerm(payload.focusTerm(), terms);
                     return buildFinalResult(
@@ -343,12 +266,45 @@ public class GeminiQueryService {
             }
         }
 
-        String fallbackStatus = lastLcs == 0.0 && lastError != null && !lastError.startsWith("LCS ")
+        // 重試後還是失敗 → 保底使用空白切詞
+        String fallbackStatus = (lastLcs == 0.0 && lastError != null && !lastError.startsWith("LCS "))
                 ? "ERROR_FALLBACK"
                 : "LCS_RETRY_FALLBACK";
         return buildFallbackResult(cleanQuery, lang, retriesUsed.get(), elapsedMs(startNanos), fallbackStatus, lastLcs, lastError);
     }
 
+    // ------------------------------------------------------------------------
+    // 核心演算法：字元級 LCS 相似度（LCS(a, b) / max(|a|, |b|)）
+    // ------------------------------------------------------------------------
+    public static double computeLcsSimilarity(String raw, String candidate) {
+        String a = normalizeForLcs(raw);
+        String b = normalizeForLcs(candidate);
+        if (a.isEmpty() && b.isEmpty()) return 1.0;
+        if (a.isEmpty() || b.isEmpty()) return 0.0;
+
+        int n = a.length();
+        int m = b.length();
+        int[] prev = new int[m + 1];
+        int[] curr = new int[m + 1];
+        for (int i = 1; i <= n; i++) {
+            char ca = a.charAt(i - 1);
+            for (int j = 1; j <= m; j++) {
+                if (ca == b.charAt(j - 1)) {
+                    curr[j] = prev[j - 1] + 1;
+                } else {
+                    curr[j] = Math.max(prev[j], curr[j - 1]);
+                }
+            }
+            int[] tmp = prev;
+            prev = curr;
+            curr = tmp;
+        }
+        return (double) prev[m] / Math.max(n, m);
+    }
+
+    // ------------------------------------------------------------------------
+    // 以下為簡單的輔助函式（組 Prompt、組結果、發 HTTP 請求）
+    // ------------------------------------------------------------------------
     private String buildPrompt(String query, boolean isRetry) {
         StringBuilder sb = new StringBuilder();
         sb.append("You are a strict 3C (smartphones, laptops, tablets, headphones, cameras, smartwatches, chips, consumer electronics) query analyzer.\n")
@@ -383,7 +339,7 @@ public class GeminiQueryService {
         List<KeywordDefinition> langKeywords = keywordCatalog.getKeywordsForLanguage(lang);
         String lowerQuery = cleanQuery.toLowerCase(Locale.ROOT);
 
-        List<TermClassification> terms = new ArrayList<>(rawTokens.size());
+        List<TermClassification> terms = new ArrayList<>();
         boolean any3c = false;
         for (String token : rawTokens) {
             boolean term3c = matchesKnownPositive3c(token.toLowerCase(Locale.ROOT), langKeywords);
@@ -409,7 +365,11 @@ public class GeminiQueryService {
             String modelUsed,
             String errorDetail
     ) {
-        String joined = String.join(" ", terms.stream().map(TermClassification::text).toList()).trim();
+        List<String> wordList = new ArrayList<>();
+        for (TermClassification t : terms) {
+            wordList.add(t.text());
+        }
+        String joined = String.join(" ", wordList).trim();
         if (joined.isEmpty()) {
             joined = rawQuery;
         }
@@ -418,6 +378,7 @@ public class GeminiQueryService {
         String topicTerm = null;
         String effectiveQuery = joined;
 
+        // 如果判斷不是 3C，就在前面加上對應語言的主題詞（手機 / 手机 / cellphone）
         if (!overallIs3c && !joined.isEmpty()) {
             String primaryTopic = keywordCatalog.getPrimaryTopicTerm(lang);
             if (!joined.toLowerCase(Locale.ROOT).contains(primaryTopic.toLowerCase(Locale.ROOT))) {
@@ -445,6 +406,106 @@ public class GeminiQueryService {
         );
     }
 
+    private static GeminiClient createRestGeminiClient(
+            String resolvedModel,
+            String apiKey,
+            long timeoutMs,
+            ObjectMapper objectMapper
+    ) {
+        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
+        int readTimeout = (int) Math.min(3500L, Math.max(1500L, timeoutMs));
+        rf.setConnectTimeout(Math.min(2000, readTimeout));
+        rf.setReadTimeout(readTimeout);
+        RestClient client = RestClient.builder().requestFactory(rf).build();
+        String url = GEMINI_API_BASE + resolvedModel + ":generateContent";
+        String cleanKey = apiKey == null ? "" : apiKey.trim();
+
+        return prompt -> {
+            Map<String, Object> body = Map.of(
+                    "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt)))),
+                    "generationConfig", Map.of(
+                            "temperature", 0.1,
+                            "responseMimeType", "application/json"
+                    )
+            );
+            @SuppressWarnings("unchecked")
+            Map<String, Object> resp = client.post()
+                    .uri(url)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .header("x-goog-api-key", cleanKey)
+                    .body(body)
+                    .retrieve()
+                    .body(Map.class);
+            return extractTextFromGeminiResponse(resp, objectMapper);
+        };
+    }
+
+    private static GeminiClient createRestOpenAiClient(
+            String resolvedModel,
+            String apiKey,
+            long timeoutMs
+    ) {
+        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
+        int readTimeout = (int) Math.min(3500L, Math.max(1500L, timeoutMs));
+        rf.setConnectTimeout(Math.min(2000, readTimeout));
+        rf.setReadTimeout(readTimeout);
+        RestClient client = RestClient.builder().requestFactory(rf).build();
+        String cleanKey = apiKey.trim();
+
+        return prompt -> {
+            Map<String, Object> body = Map.of(
+                    "model", resolvedModel,
+                    "temperature", 0.1,
+                    "response_format", Map.of("type", "json_object"),
+                    "messages", List.of(
+                            Map.of("role", "system", "content", "Return ONLY valid JSON matching the user's schema."),
+                            Map.of("role", "user", "content", prompt)
+                    )
+            );
+            @SuppressWarnings("unchecked")
+            Map<String, Object> resp = client.post()
+                    .uri(OPENAI_API_URL)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .header("Authorization", "Bearer " + cleanKey)
+                    .body(body)
+                    .retrieve()
+                    .body(Map.class);
+            return extractTextFromOpenAiResponse(resp);
+        };
+    }
+
+    private static String normalizeModelName(String model) {
+        if (model == null || model.isBlank()) return DEFAULT_MODEL;
+        String m = model.trim();
+        if (m.startsWith("models/")) m = m.substring("models/".length());
+        return m.isBlank() ? DEFAULT_MODEL : m;
+    }
+
+    private static String extractTextFromOpenAiResponse(Map<String, Object> resp) {
+        if (resp == null) return "";
+        if (!(resp.get("choices") instanceof List<?> choices) || choices.isEmpty()) return "";
+        if (!(choices.get(0) instanceof Map<?, ?> choice)) return "";
+        if (!(choice.get("message") instanceof Map<?, ?> msg) || msg.get("content") == null) return "";
+        return msg.get("content").toString();
+    }
+
+    private static String extractTextFromGeminiResponse(Map<String, Object> resp, ObjectMapper mapper) {
+        if (resp == null) return "";
+        if (!(resp.get("candidates") instanceof List<?> candidates) || candidates.isEmpty()) return "";
+        if (!(candidates.get(0) instanceof Map<?, ?> first)) return "";
+        if (!(first.get("content") instanceof Map<?, ?> content)) return "";
+        if (!(content.get("parts") instanceof List<?> parts) || parts.isEmpty()) return "";
+        Object part0 = parts.get(0);
+        if (part0 instanceof Map<?, ?> partMap && partMap.get("text") != null) {
+            return partMap.get("text").toString();
+        }
+        try {
+            return mapper.writeValueAsString(part0);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private static String cleanFocusTerm(String rawFocus, List<TermClassification> terms) {
         if (rawFocus == null || rawFocus.isBlank()) return null;
         String trimmed = rawFocus.trim();
@@ -454,35 +515,6 @@ public class GeminiQueryService {
             }
         }
         return null;
-    }
-
-    /**
-     * Character-level LCS similarity: LCS(a, b) / max(|a|, |b|), after stripping whitespace and lowercasing.
-     */
-    public static double computeLcsSimilarity(String raw, String candidate) {
-        String a = normalizeForLcs(raw);
-        String b = normalizeForLcs(candidate);
-        if (a.isEmpty() && b.isEmpty()) return 1.0;
-        if (a.isEmpty() || b.isEmpty()) return 0.0;
-
-        int n = a.length();
-        int m = b.length();
-        int[] prev = new int[m + 1];
-        int[] curr = new int[m + 1];
-        for (int i = 1; i <= n; i++) {
-            char ca = a.charAt(i - 1);
-            for (int j = 1; j <= m; j++) {
-                if (ca == b.charAt(j - 1)) {
-                    curr[j] = prev[j - 1] + 1;
-                } else {
-                    curr[j] = Math.max(prev[j], curr[j - 1]);
-                }
-            }
-            int[] tmp = prev;
-            prev = curr;
-            curr = tmp;
-        }
-        return (double) prev[m] / Math.max(n, m);
     }
 
     private static String normalizeForLcs(String s) {
@@ -504,8 +536,7 @@ public class GeminiQueryService {
         if (lowerText.isBlank()) return false;
         for (KeywordDefinition def : keywords) {
             if (def.weight() <= 0) continue;
-            String kw = def.name().toLowerCase(Locale.ROOT);
-            if (lowerText.contains(kw)) {
+            if (lowerText.contains(def.name().toLowerCase(Locale.ROOT))) {
                 return true;
             }
         }
@@ -531,12 +562,8 @@ public class GeminiQueryService {
         String t = text.trim();
         if (t.startsWith("```")) {
             int firstNewline = t.indexOf('\n');
-            if (firstNewline > 0) {
-                t = t.substring(firstNewline + 1);
-            }
-            if (t.endsWith("```")) {
-                t = t.substring(0, t.length() - 3);
-            }
+            if (firstNewline > 0) t = t.substring(firstNewline + 1);
+            if (t.endsWith("```")) t = t.substring(0, t.length() - 3);
         }
         return t.trim();
     }

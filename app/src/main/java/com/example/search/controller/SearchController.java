@@ -12,7 +12,9 @@ import org.springframework.web.client.RestClientException;
 import java.util.List;
 
 /**
- * REST endpoint exposing /api/search aligned with For_HW8 response conventions.
+ * ============================================================================
+ * 【HTTP 入口】接收前端 GET /api/search 請求，交給 SearchOrchestrator 執行 Phase 1～4
+ * ============================================================================
  */
 @RestController
 public class SearchController {
@@ -27,22 +29,28 @@ public class SearchController {
             @RequestParam(value = "q", required = false) String query,
             @RequestParam(value = "topK", required = false) Integer topK
     ) {
-        String q = query == null ? "" : query.trim();
+        String q = (query == null) ? "" : query.trim();
         if (q.isEmpty()) {
-            return ResponseEntity.badRequest()
-                    .body(new SearchResponse(q, orchestrator.resolveActiveProvider().providerName(),
-                            List.of(), List.of(), "請輸入搜尋字詞。"));
+            return ResponseEntity.badRequest().body(
+                    new SearchResponse(q, orchestrator.providerName(), List.of(), List.of(), "請輸入搜尋字詞。")
+            );
         }
+
         try {
             return ResponseEntity.ok(orchestrator.search(q, topK));
+        } catch (IllegalStateException e) {
+            // 例如尚未設定 tavily.apiKey
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(
+                    new SearchResponse(q, orchestrator.providerName(), List.of(), List.of(), e.getMessage())
+            );
         } catch (RestClientException e) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
-                    .body(new SearchResponse(q, "tavily", List.of(), List.of(),
-                            "搜尋服務暫時無法使用：" + e.getMessage()));
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(
+                    new SearchResponse(q, orchestrator.providerName(), List.of(), List.of(), "搜尋服務暫時無法使用：" + e.getMessage())
+            );
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(new SearchResponse(q, "error", List.of(), List.of(),
-                            "系統處理異常：" + e.getMessage()));
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(
+                    new SearchResponse(q, "error", List.of(), List.of(), "系統處理異常：" + e.getMessage())
+            );
         }
     }
 }

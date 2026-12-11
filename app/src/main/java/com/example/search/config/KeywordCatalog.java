@@ -21,8 +21,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Loads unified multilingual keywords.json (common + zh_tw / zh_cn / en + topicTerms)
- * and stopwords.txt at startup, and builds per-query keyword lists.
+ * 【共用詞庫管理】啟動時載入 keywords.json（繁中/簡中/英文/共用詞庫與主題詞）與 stopwords.txt，
+ * 供 Phase 1（語言主題詞）、Phase 2（降級前綴）、Phase 3（計分詞庫）與 Phase 4（停用詞）使用。
  */
 @Component
 public class KeywordCatalog {

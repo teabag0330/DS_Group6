@@ -3,8 +3,8 @@ package com.example.search;
 import com.example.search.config.SearchProperties;
 import com.example.search.model.KeywordDefinition;
 import com.example.search.model.KeywordMatch;
-import com.example.search.service.LcsSuggester;
-import com.example.search.service.WordCounter;
+import com.example.search.phase4.LcsSuggester;
+import com.example.search.phase3.WordCounter;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

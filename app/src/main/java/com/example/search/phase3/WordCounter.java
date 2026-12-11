@@ -1,4 +1,4 @@
-package com.example.search.service;
+package com.example.search.phase3;
 
 import com.example.search.config.SearchProperties;
 import com.example.search.model.Keyword;
@@ -13,12 +13,21 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 05 WordCounter ｜ 純文字關鍵字計分核心
- * 使用自製 KeywordList（單向 Linked List）儲存命中關鍵字，
- * 套用 countCap、titleCountCap、5:1 搜尋字詞上限、正向總分壓縮上限與營銷折扣演算法。
+ * ============================================================================
+ * 【Phase 3】單頁關鍵字計分核心（防灌水 + 抗營銷反超）
+ * ============================================================================
+ * 使用課堂核心資料結構 KeywordList（單向 Linked List）記錄命中的關鍵字，並依序執行 6 步計分：
+ *   Step 1：計算每個關鍵字在內文（上限 countCap=10）與標題（上限 titleCountCap=2）出現次數。
+ *   Step 2：套用「主題詞 1:5 上限」（手機/phone 等同義詞合計最多 max(5, 5 × 查詢詞次數)）。
+ *   Step 3：套用「查詢詞 5:1 上限」（使用者查詢詞合計最多 5 × 預設正向關鍵字次數）。
+ *   Step 4：單一關鍵字得分（內文 + 標題×3）限制在 [-50, +50]，並存入 KeywordList。
+ *   Step 5：正向總分超過 250 時，超出部分以 0.1 軟上限壓縮，避免排行榜文靠詞海堆到破千分。
+ *   Step 6：依命中的負向營銷詞種類數 k 打折：discount = max(0.20, 1.0 - 0.15 × k)。
+ *           最終單頁分數 = (有效正向分 × discount) + 負向總扣分。
  */
 @Service
 public class WordCounter {
+    // 不算「純硬體 3C」的通用分類與易撞名詞彙（用於 Phase 2 判斷 3C 命中門檻）
     private static final Set<String> DOMAIN_NEUTRAL_CATEGORIES = Set.of(
             "真實心得", "真实心得", "比較資訊", "比较资讯", "comparison"
     );
@@ -60,14 +69,11 @@ public class WordCounter {
         this.marketingDiscountStep = properties.marketingDiscountStep();
     }
 
-    /** Simple count helper preserving unit-test contract. */
+    /** 單純計算內文命中清單（供單元測試呼叫） */
     public List<KeywordMatch> countMatches(String plainText, List<KeywordDefinition> keywords) {
         return scorePage("", plainText, keywords, Set.of()).matches();
     }
 
-    /**
-     * Scores a page using {@link KeywordList}, positive soft cap, and marketing discount.
-     */
     public PageScoreSummary scorePage(
             String title,
             String plainText,
@@ -77,10 +83,7 @@ public class WordCounter {
         return scorePage(title, plainText, keywords, queryTermNames, Set.of());
     }
 
-    /**
-     * Scores a page with both the 1:5 topic-term cap (e.g., 手機/phone <= max(5, 5 * queryRawTotal))
-     * and the 5:1 user-query-term cap, plus positive soft cap and marketing discount.
-     */
+    /** 【Phase 3 核心計分方法】計算單一網頁的分數與命中明細 */
     public PageScoreSummary scorePage(
             String title,
             String plainText,
@@ -95,11 +98,11 @@ public class WordCounter {
             return new PageScoreSummary(List.of(), 0.0, 0.0, 0.0, 0, 0, 1.0, false, false);
         }
 
-        String safeText = plainText == null ? "" : plainText;
-        String lowerText = safeText.toLowerCase(Locale.ROOT);
-        String safeTitle = title == null ? "" : title;
-        String lowerTitle = safeTitle.toLowerCase(Locale.ROOT);
+        String lowerText = (plainText == null ? "" : plainText).toLowerCase(Locale.ROOT);
+        String lowerTitle = (title == null ? "" : title).toLowerCase(Locale.ROOT);
         Set<String> normalizedQueryTerms = normalizeSet(queryTermNames);
+
+        // 若使用者自己搜尋「手機」，就不把它當成受 1:5 限制的主題詞
         Set<String> normalizedTopicTerms = new LinkedHashSet<>();
         for (String t : normalizeSet(topicTermNames)) {
             if (!normalizedQueryTerms.contains(t)) {
@@ -107,6 +110,7 @@ public class WordCounter {
             }
         }
 
+        // Step 1：逐一統計每個關鍵字在內文與標題出現的次數
         int[] rawBodyCounts = new int[keywords.size()];
         int[] cappedBodyCounts = new int[keywords.size()];
         int[] titleCounts = new int[keywords.size()];
@@ -123,7 +127,7 @@ public class WordCounter {
             }
         }
 
-        // 1:5 topic-term cap: all positive topic synonyms share max(topicMinCount, topicToQueryRatio * queryRawTotal)
+        // Step 2：主題詞 1:5 上限（手機/手机/cellphone/phone/smartphone 合計共享預算）
         if (!normalizedTopicTerms.isEmpty()) {
             long topicBudget = Math.max(topicMinCount, (long) topicToQueryRatio * queryRawTotal);
             for (int i = 0; i < keywords.size(); i++) {
@@ -139,6 +143,7 @@ public class WordCounter {
             }
         }
 
+        // Step 3：計算預設正向關鍵字總次數，決定「使用者查詢字詞 5:1」的可用額度
         int defaultPositiveTotal = 0;
         for (int i = 0; i < keywords.size(); i++) {
             KeywordDefinition def = keywords.get(i);
@@ -148,6 +153,7 @@ public class WordCounter {
             }
         }
 
+        // Step 4：計算每個關鍵字得分（單詞上限 ±50）並放進自製 KeywordList
         long queryBudget = (long) queryToDefaultRatio * defaultPositiveTotal;
         boolean queryCapTriggered = false;
         double totalTitleScore = 0.0;
@@ -185,6 +191,7 @@ public class WordCounter {
             double titleHitScore = titleHit * def.weight() * titleMultiplier;
             double kwTotalScore = bodyScore + titleHitScore;
 
+            // 單一關鍵字得分限制在 [-maxKeywordScore, +maxKeywordScore]
             if (kwTotalScore > maxKeywordScore) {
                 kwTotalScore = maxKeywordScore;
             } else if (kwTotalScore < -maxKeywordScore) {
@@ -208,13 +215,13 @@ public class WordCounter {
             keywordList.add(new Keyword(def.name(), bodyRaw, usedBody, titleHit, def.weight(), kwTotalScore));
         }
 
-        // Soft cap on positive score to prevent 10-product listicles from stacking +1000 points
+        // Step 5：正向總分軟上限（超過 250 分的部分只留 10%）
         boolean positiveCapTriggered = rawPositiveScore > maxPositiveScore;
         double effectivePositive = positiveCapTriggered
                 ? maxPositiveScore + 0.1 * (rawPositiveScore - maxPositiveScore)
                 : rawPositiveScore;
 
-        // Marketing discount: pages matching affiliate/PR/store terms lose positive purity proportionally
+        // Step 6：抗營銷純度折扣（每多命中 1 種負向營銷詞，正向總分打 85 折，最低 2 折）
         double marketingDiscount = negativeDistinctCount > 0
                 ? Math.max(0.20, 1.0 - marketingDiscountStep * negativeDistinctCount)
                 : 1.0;
@@ -252,6 +259,7 @@ public class WordCounter {
         return set;
     }
 
+    /** 單純用 indexOf 數關鍵字出現幾次；英文詞檢查前後不能是英文字母（避免 RAM 算進 program） */
     private int countOccurrences(String lowerText, KeywordDefinition def) {
         String target = def.name();
         if (target == null || target.isBlank() || lowerText.isEmpty()) {

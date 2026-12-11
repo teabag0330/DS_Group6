@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 07 KeywordList ｜ 自製單向 Linked List
+ * 【Phase 3 核心資料結構】自製單向 Linked List（KeywordList）
  * 依絕對影響分數 |score| 由大到小插入排序，並走訪加總整頁分數 outputScore()。
  */
 public class KeywordList {

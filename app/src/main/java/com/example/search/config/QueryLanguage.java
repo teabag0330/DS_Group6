@@ -4,8 +4,8 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetEncoder;
 
 /**
- * Detects user query language (Traditional Chinese, Simplified Chinese, or English)
- * using built-in Big5 / GB2312 charset encoders without external dependencies.
+ * 【Phase 1 工具】查詢語言偵測器（繁體中文 / 簡體中文 / 英文）
+ * 利用 JDK 內建 Big5 與 GB2312 編碼器判斷，不需任何外部套件。
  */
 public enum QueryLanguage {
     ZH_TW("繁體中文", "zh_tw"),
