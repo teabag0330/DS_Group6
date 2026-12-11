@@ -45,7 +45,7 @@
 
 ## 3. 字串比對規則（`WordCounter.countIn`）
 
-1. 下載的 HTML 先去掉 `<script>`、`<style>`、`<noscript>`、註解與所有標籤，只留看得到的文字，並轉小寫。
+1. 下載的 HTML 先去掉 `<script>`、`<style>`、`<noscript>`、`<nav>`、`<footer>`、註解與所有標籤，只留看得到的文字，並轉小寫。
 2. 計算關鍵字出現次數，**不重疊**計算。
 3. **英文只比對完整單字**：關鍵字開頭／結尾是英文字母時，前後不能緊接英文字母。
    - `RAM` 不會算到 `program`、`mm` 不會算到 `comment`
@@ -59,14 +59,15 @@
 ### 4.1 基本公式
 
 ```
-本頁分數 = 內文分數 + 標題分數
-
-內文分數 = Σ 內文計分次數(k) × 權重(k)
-標題分數 = Σ 標題出現次數(k) × 權重(k) × TITLE_MULTIPLIER      （TITLE_MULTIPLIER = 3）
+單詞分數(k) = clamp(內文計分次數(k) × 權重(k) + min(標題次數(k), 2) × 權重(k) × 3, -50, +50)
+正向軟上限：rawPos > 250 時，effectivePos = 250 + 0.1 × (rawPos - 250)
+抗營銷純度折扣：negDistinct >= 2 時，discount = max(0.20, 1 - 0.15 × negDistinct)，否則 1.0
+本頁分數 = effectivePos × discount + negativeScore
 ```
 
-- 標題是搜尋結果顯示的標題；內文的 `<title>` 標籤也會被算進內文一次。
-- 扣分的詞出現在標題，同樣乘 3 倍扣分。
+- 標題是搜尋結果顯示的標題；單關鍵字在標題最多計 `TITLE_COUNT_CAP = 2` 次，避免標題塞字。
+- 扣分的詞出現在標題，同樣乘 3 倍扣分；單一關鍵字貢獻上下限為 `±MAX_KEYWORD_SCORE`（±50）。
+- 正向總分超過 `MAX_POSITIVE_SCORE`（250）後以 0.1 折減；當命中至少 2 個不同負向詞（電商/導購/公關稿）時，正向純度依 `discount` 遞減，避免營銷清單文靠正詞堆疊反超真實心得文。
 
 ### 4.2 使用者搜尋字詞的 5 : 1 上限
 

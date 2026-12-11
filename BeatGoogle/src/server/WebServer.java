@@ -47,8 +47,8 @@ public class WebServer {
     /** 預設關鍵字檔：繁中、簡中、英文三個版本 + 共用檔，依序合併；搜尋時再依查詢語言篩選 */
     public static final List<Path> KEYWORD_FILES = List.of(
             QueryLanguage.ZH_TW.file(), QueryLanguage.ZH_CN.file(), QueryLanguage.EN.file(), QueryLanguage.COMMON_FILE);
-    private static final int MAX_BODY_BYTES = 64 * 1024;
-    private static final int MAX_KEYWORDS = 200;
+    private static final int MAX_BODY_BYTES = 256 * 1024;
+    private static final int MAX_KEYWORDS = 1000;
     private static final int MAX_KEYWORD_LENGTH = 50;
 
     private final SearchService searchService;

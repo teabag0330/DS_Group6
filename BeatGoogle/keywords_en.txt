@@ -2,53 +2,73 @@
 #  Beat Google default keywords and weights (English)
 # ------------------------------------------------------------
 #  All four keyword files are used for every query, whatever its language; language-neutral terms live in keywords_common.txt.
-#  Translated from keywords.txt; weights are the same as the original.
 #  Format: keyword, weight
-#    - Positive weight → bonus; negative → penalty (ads, promotions)
+#    - Positive weight → bonus; negative → penalty (ads, promotions, affiliate/PR)
 #    - Case-insensitive; English keywords match whole words only
-#      (e.g. RAM does not match "program", mm does not match "comment")
 #    - Lines starting with # are comments; blank lines are ignored
 #    - If a keyword appears more than once, only the first is used
 # ============================================================
 
+# ---------- Positive: product ----------
+phone, 2.5
+smartphone, 3.0
+cellphone, 3.0
+laptop, 3.0
+consumer electronics, 2.5
+
 # ---------- Positive: aspects ----------
-Samsung,10
-phone,10
-smartphone,10
-cellphone,10
-consumer electronics, 1
-battery life, 3
-battery, 2
-cooling, 3
-temperature, 2
-weight, 2
-performance, 2
-memory, 2
-storage, 2
-display, 1
+battery life, 4.5
+battery, 2.5
+fast charging, 4.5
+cooling, 4.5
+thermal, 4.5
+throttling, 5.5
+temperature, 2.0
+performance, 3.5
+memory, 3.5
+storage, 3.5
+processor, 4.0
+chipset, 4.5
+graphics card, 4.0
+display, 2.5
+refresh rate, 4.5
+brightness, 3.5
+noise cancellation, 4.5
 
-# ---------- Positive: test results ----------
-battery test, 4
-performance test, 4
-thermal test, 4
-benchmark, 3
-hands-on, 3
+# ---------- Positive: test results & comparisons ----------
+battery test, 5.0
+performance test, 5.0
+thermal test, 5.0
+stress test, 5.0
+benchmark, 4.5
+hands-on, 4.0
+specs comparison, 4.5
+specifications, 4.0
+specs, 3.0
+pros and cons, 5.5
+drawbacks, 5.0
+user review, 5.5
+review, 3.5
+unboxing, 3.0
+teardown, 5.0
 
-# ---------- Positive: comparisons ----------
-specs comparison, 3
-specs, 1.5
-pros and cons, 3
-user review, 3
-review, 3
-unboxing, 2
+# ---------- Negative: purchase prompts & promotions ----------
+add to cart, -4.0
+claim coupon, -4.0
+buy now, -4.0
+check price, -6.0
+shop now, -6.0
+checkout now, -4.0
+limited time offer, -4.0
+promo code, -4.0
+discount code, -4.0
+order now, -4.0
+pre-order, -4.0
+flash sale, -4.0
 
-# ---------- Negative: purchase prompts ----------
-add to cart, -3
-claim coupon, -3
-buy now, -3
-
-# ---------- Negative: promotions ----------
-limited time offer, -3
-promo code, -3
-order now, -3
-flash sale, -2
+# ---------- Negative: affiliate & PR ----------
+affiliate, -5.0
+earn a commission, -8.0
+sponsored, -4.0
+press release, -6.0
+buying guide, -4.0

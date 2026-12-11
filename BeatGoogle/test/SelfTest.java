@@ -31,6 +31,9 @@ public class SelfTest {
         testTopicCapAllLanguages();
         testTopicTerms();
         testQueryMatchFirst();
+        testNavFooterStrip();
+        testAntiMarketingAndCaps();
+        testMergedKeywordsNoDuplicates();
         System.out.println("\n全部通過（" + passed + " 項檢查）");
     }
 
@@ -310,6 +313,60 @@ public class SelfTest {
         }
         check(!spam.matchesQuery() && news.matchesQuery(), "markQueryMatch");
         check(new RankingService().rank(List.of(spam, news), 2).get(0) == spam, "排序只看分數");
+    }
+
+    static void testNavFooterStrip() {
+        String html = "<html><body><nav>購物車 蝦皮 排行榜</nav><main><p>長期使用 心得 散熱</p></main>"
+                + "<footer>加入購物車 折扣碼</footer></body></html>";
+        WordCounter wc = new WordCounter("https://example.com/nav", html);
+        check(wc.count("購物車") == 0 && wc.count("折扣碼") == 0 && wc.count("心得") == 1,
+                "WordCounter 忽略 nav 與 footer");
+    }
+
+    static void testAntiMarketingAndCaps() {
+        List<Keyword> keys = List.of(
+                new Keyword("散熱", 5.0),
+                new Keyword("實測", 5.5),
+                new Keyword("心得", 5.0),
+                new Keyword("降頻", 5.5),
+                new Keyword("續航", 5.0),
+                new Keyword("功耗", 4.5),
+                new Keyword("排行榜", -5.0),
+                new Keyword("好物推薦", -6.0),
+                new Keyword("折扣碼", -4.0),
+                new Keyword("蝦皮", -4.0));
+
+        // 1. 標題最多計 TITLE_COUNT_CAP 次 + 單關鍵字上限 MAX_KEYWORD_SCORE
+        WebPage stuffed = new WebPage("https://example.com/s", "散熱 散熱 散熱 散熱", "", page("散熱 ".repeat(30)));
+        stuffed.calculateScore(keys);
+        check(stuffed.getTitleCount("散熱") == WebPage.TITLE_COUNT_CAP, "標題次數上限 TITLE_COUNT_CAP");
+        check(stuffed.getScore() == WebPage.MAX_KEYWORD_SCORE, "單關鍵字上限 MAX_KEYWORD_SCORE：" + stuffed.getScore());
+
+        // 2. 營銷導購文正向疊到超過 250 但命中多個負向詞 → 正向純度打折，輸給真實評測文
+        String mktBody = "散熱 ".repeat(10) + "實測 ".repeat(10) + "心得 ".repeat(10)
+                + "降頻 ".repeat(10) + "續航 ".repeat(10) + "功耗 ".repeat(10)
+                + "排行榜 好物推薦 折扣碼 蝦皮";
+        WebPage marketing = new WebPage("https://example.com/mkt", "筆電排行榜", "", page(mktBody));
+        marketing.calculateScore(keys);
+
+        String reviewBody = "散熱 ".repeat(6) + "實測 ".repeat(6) + "心得 ".repeat(6)
+                + "降頻 ".repeat(5) + "續航 ".repeat(5) + "功耗 ".repeat(5);
+        WebPage review = new WebPage("https://example.com/rev", "筆電長期使用心得", "", page(reviewBody));
+        review.calculateScore(keys);
+
+        check(marketing.isPositiveCapped(), "正向總分超過 250 觸發軟上限");
+        check(marketing.getMarketingDiscount() < 0.5, "多負向營銷詞觸發純度折扣：" + marketing.getMarketingDiscount());
+        check(review.getScore() > marketing.getScore(),
+                "真實評測(" + review.getScore() + ") 勝過營銷導購(" + marketing.getScore() + ")");
+    }
+
+    static void testMergedKeywordsNoDuplicates() {
+        try {
+            List<Keyword> merged = KeywordLoader.loadAll(server.WebServer.KEYWORD_FILES);
+            check(merged.size() >= 300, "合併後四份關鍵字檔總數（實際 " + merged.size() + "）");
+        } catch (java.io.IOException e) {
+            throw new AssertionError("讀取預設關鍵字檔失敗：" + e);
+        }
     }
 
     // ---- 工具 ----

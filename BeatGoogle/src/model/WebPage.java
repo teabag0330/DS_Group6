@@ -30,6 +30,13 @@ public class WebPage {
     /** 標題加權倍數：關鍵字在標題每出現 1 次，另外加「權重 × TITLE_MULTIPLIER」分（內文照常計分） */
     public static final double TITLE_MULTIPLIER = 3;
 
+    /** 單頁抗灌水與抗營銷反超參數（來自 v1211 改進） */
+    public static final int TITLE_COUNT_CAP = 2;
+    public static final double MAX_KEYWORD_SCORE = 50.0;
+    public static final double MAX_POSITIVE_SCORE = 250.0;
+    public static final double MARKETING_DISCOUNT_STEP = 0.15;
+    public static final double MIN_MARKETING_DISCOUNT = 0.20;
+
     private final String url;
     private final String name;
     private final String snippet;
@@ -44,6 +51,8 @@ public class WebPage {
     private Map<String, String> capTypes = new HashMap<>();      // 被截掉的原因："query"（搜尋字詞 5:1）或 "topic"（主題詞 1:5）
     private Map<String, Integer> titleCounts = new HashMap<>(); // 各關鍵字在標題出現的次數
     private double titleScore;  // 標題加權的分數
+    private double marketingDiscount = 1.0; // 多個負向營銷詞同時出現時，正向純度折扣
+    private boolean positiveCapped;         // 正向加總是否超過 MAX_POSITIVE_SCORE 而進入軟上限壓縮
     private WebNode tree;       // 子網頁樹（根節點就是自己）；null 表示沒有爬子網頁
 
     public WebPage(String url, String name, String snippet) {
@@ -132,42 +141,72 @@ public class WebPage {
             if (!queryNames.contains(k.getName().toLowerCase(Locale.ROOT)) && k.getWeight() > 0) defaultTotal += used[i];
         }
 
-        // 4. 使用者搜尋字詞最多計 5 × 預設關鍵字次數，超過的部分不加權
+        // 4. 使用者搜尋字詞最多計 5 × 預設關鍵字次數，超過的部分不加權；並套用單詞上限與抗營銷反超
         long budget = (long) QUERY_TO_DEFAULT_RATIO * defaultTotal;
         KeywordList list = new KeywordList();
         Map<String, Integer> inTitle = new HashMap<>();
         String titleText = WordCounter.toPlainText(name == null ? "" : name);
         double tScore = 0;
+        double rawPositiveScore = 0;
+        double negativeScore = 0;
+        int negativeDistinctCount = 0;
         for (int i = 0; i < keys.size(); i++) {
             Keyword k = keys.get(i);
             int c = counts[i];
 
-            // 標題：另外加權（不受 5 : 1 上限影響）
-            int tc = WordCounter.countIn(titleText, k.getName());
+            // 標題：另外加權（不受 5 : 1 上限影響，但單關鍵字在標題最多計 TITLE_COUNT_CAP 次）
+            int tc = Math.min(WordCounter.countIn(titleText, k.getName()), TITLE_COUNT_CAP);
             if (tc > 0) {
                 inTitle.put(k.getName(), tc);
-                tScore += tc * k.getWeight() * TITLE_MULTIPLIER;
                 if (c <= 0) list.add(new Keyword(k.getName(), 0, k.getWeight())); // 只出現在標題，也列出來
             }
 
-            if (c <= 0) continue;
-            int u = used[i];
-            if (queryNames.contains(k.getName().toLowerCase(Locale.ROOT))) {
-                u = (int) Math.min(c, budget);
-                budget -= u;
-                if (u < c) {
-                    found.put(k.getName(), c);
-                    capType.put(k.getName(), "query");
+            if (c <= 0 && tc <= 0) continue;
+
+            int u = 0;
+            if (c > 0) {
+                u = used[i];
+                if (queryNames.contains(k.getName().toLowerCase(Locale.ROOT))) {
+                    u = (int) Math.min(c, budget);
+                    budget -= u;
+                    if (u < c) {
+                        found.put(k.getName(), c);
+                        capType.put(k.getName(), "query");
+                    }
                 }
+                list.add(new Keyword(k.getName(), u, k.getWeight()));
             }
-            list.add(new Keyword(k.getName(), u, k.getWeight()));
+
+            double bodyScore = u * k.getWeight();
+            double titleHitScore = tc * k.getWeight() * TITLE_MULTIPLIER;
+            double kwTotal = Math.max(-MAX_KEYWORD_SCORE, Math.min(MAX_KEYWORD_SCORE, bodyScore + titleHitScore));
+
+            if (tc > 0) {
+                tScore += k.getWeight() > 0 ? Math.min(titleHitScore, Math.max(0.0, kwTotal)) : titleHitScore;
+            }
+            if (kwTotal > 0) {
+                rawPositiveScore += kwTotal;
+            } else if (kwTotal < 0) {
+                negativeScore += kwTotal;
+                negativeDistinctCount++;
+            }
         }
+        boolean cappedPos = rawPositiveScore > MAX_POSITIVE_SCORE;
+        double effectivePositive = cappedPos
+                ? MAX_POSITIVE_SCORE + 0.1 * (rawPositiveScore - MAX_POSITIVE_SCORE)
+                : rawPositiveScore;
+        double discount = negativeDistinctCount >= 2
+                ? Math.max(MIN_MARKETING_DISCOUNT, 1.0 - MARKETING_DISCOUNT_STEP * negativeDistinctCount)
+                : 1.0;
+
         keywords = list;
         foundCounts = found;
         capTypes = capType;
         titleCounts = inTitle;
         titleScore = tScore;
-        score = list.outputScore() + tScore;
+        marketingDiscount = discount;
+        positiveCapped = cappedPos;
+        score = effectivePositive * discount + negativeScore;
     }
 
     /** 計分後呼叫：網頁內容（或抓不到時的標題 + 摘要）是否出現任何一個搜尋字詞 */
@@ -191,6 +230,8 @@ public class WebPage {
     public void setTree(WebNode tree) { this.tree = tree; }
     public WebNode getTree() { return tree; }
     public double getTitleScore() { return titleScore; }
+    public double getMarketingDiscount() { return marketingDiscount; }
+    public boolean isPositiveCapped() { return positiveCapped; }
     public int getTitleCount(String keyword) { return titleCounts.getOrDefault(keyword, 0); }
     public String getHtml() { return counter.getHtml(); }
     public KeywordList getKeywords() { return keywords; }
@@ -231,6 +272,8 @@ public class WebPage {
                 .append(",\"snippet\":").append(Json.quote(snippet))
                 .append(",\"score\":").append(Json.number(score))
                 .append(",\"titleScore\":").append(Json.number(titleScore))
+                .append(",\"marketingDiscount\":").append(Json.number(marketingDiscount))
+                .append(",\"positiveCapped\":").append(positiveCapped)
                 .append(",\"totalScore\":").append(Json.number(getTotalScore()))
                 .append(",\"children\":").append(tree == null ? "[]" : childrenJson(tree))
                 .append(",\"matchesQuery\":").append(matchesQuery)
