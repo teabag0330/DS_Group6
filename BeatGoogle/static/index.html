@@ -125,6 +125,11 @@
         .result .score.neg { background: #fce8e6; color: #c5221f; }
         .result .score.zero { background: #f1f3f4; color: #777; }
         .result .meta { font-size: 12px; color: #999; margin-top: 8px; }
+        .subpages { font-size: 13px; margin-top: 6px; color: #555; }
+        .subpages summary { cursor: pointer; color: #1a0dab; }
+        .subpages ul { margin: 4px 0 0; padding-left: 20px; }
+        .subpages li { margin: 2px 0; }
+        .subpages .sub-score { color: #888; font-size: 12px; }
         .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
         .chip {
             font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #e8f0fe; color: #1a73e8;
@@ -175,6 +180,44 @@
 </div>
 
 <script>
+        /** AI 3C 判斷的說明文字；沒有判斷（未設定 OpenAI、關閉主題詞或判斷失敗）時為空字串 */
+        function domainNote(data) {
+            if (data.is3c === true) return `｜AI 判斷屬於 3C（${data.domainReason || ""}），不加主題詞`;
+            if (data.is3c === false) return `｜AI 判斷不屬於 3C（${data.domainReason || ""}），已加主題詞`;
+            return "";
+        }
+        /** 子網頁樹（可展開）：每頁顯示本頁分數，以及含其子網頁的分數 × 層數權重 */
+        function subpageTree(r) {
+            const details = document.createElement("details");
+            details.className = "subpages";
+            const count = (list) => list.reduce((n, c) => n + 1 + count(c.children || []), 0);
+            const summary = document.createElement("summary");
+            summary.textContent = `子網頁 ${count(r.children)} 個｜本頁 ${fmt(r.score)} 分 + 子網頁加權 ${fmt((r.totalScore ?? r.score) - r.score)} 分`;
+            details.append(summary);
+            const build = (list, depth) => {
+                const ul = document.createElement("ul");
+                const factor = depth === 1 ? "1/100" : "1/1000";   // 與 SiteCrawler.LEVEL_WEIGHTS 相同
+                for (const c of list) {
+                    const li = document.createElement("li");
+                    const a = document.createElement("a");
+                    a.href = safeUrl(c.url);
+                    a.target = "_blank";
+                    a.rel = "noopener noreferrer";
+                    a.textContent = c.name;
+                    const s = document.createElement("span");
+                    s.className = "sub-score";
+                    s.textContent = (c.children && c.children.length)
+                        ? `　（本頁 ${fmt(c.score)} 分 + 下一層加權 = ${fmt(c.nodeScore)} 分）× ${factor}`
+                        : `　本頁 ${fmt(c.score)} 分 × ${factor}`;
+                    li.append(a, s);
+                    if (c.children && c.children.length) li.append(build(c.children, depth + 1));
+                    ul.append(li);
+                }
+                return ul;
+            };
+            details.append(build(r.children, 1));
+            return details;
+        }
         const TITLE_MULTIPLIER = 3; // 與 WebPage.TITLE_MULTIPLIER 相同，只用於說明文字
     const $ = (id) => document.getElementById(id);
     const fmt = (n) => Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, "");
@@ -282,9 +325,12 @@
             a.rel = "noopener noreferrer";
             a.textContent = r.name;
             const score = document.createElement("span");
-            score.className = "score" + (r.score < 0 ? " neg" : r.score === 0 ? " zero" : "");
-            score.textContent = fmt(r.score) + " 分";
-            score.title = "Σ(出現次數 × 權重)";
+            const total = r.totalScore ?? r.score;   // 總分：本頁 + 子網頁 × 1/100 + 孫網頁 × 1/1000
+            score.className = "score" + (total < 0 ? " neg" : total === 0 ? " zero" : "");
+            score.textContent = fmt(total) + " 分";
+            score.title = (r.children && r.children.length)
+                ? `總分 ${fmt(total)} = 本頁 ${fmt(r.score)} + 子網頁加權 ${fmt(total - r.score)}（子網頁 × 1/100、孫網頁 × 1/1000）`
+                : "Σ(出現次數 × 權重)";
             head.append(rank, a, score);
 
             const url = document.createElement("div");
@@ -331,6 +377,7 @@
             card.append(head, url, snippet);
             if (kws.length) card.append(chips);
             card.append(meta);
+            if (r.children && r.children.length) card.append(subpageTree(r));
             resultsEl.append(card);
         }
     }
@@ -363,7 +410,8 @@
                 setStatus(`實際搜尋「${data.searchQuery}」，找不到相關結果。`);
             } else {
                 setStatus(`實際搜尋「${data.searchQuery}」，依關鍵字權重排序，共 ${data.results.length} 筆（來源：${data.engine}，` +
-                    `${data.language ? data.language + "，" : ""}${data.keywordCount} 個關鍵字，${(data.elapsedMs / 1000).toFixed(2)} 秒）`);
+                    `${data.language ? data.language + "，" : ""}${data.keywordCount} 個關鍵字，${(data.elapsedMs / 1000).toFixed(2)} 秒）` +
+                    domainNote(data));
                 render(data.results, data.query);
             }
         } catch (err) {

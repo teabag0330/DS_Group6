@@ -41,9 +41,17 @@ public class Main {
         }
 
         util.QueryLanguage lang = util.QueryLanguage.detect(query);
-        List<Keyword> keys = KeywordLoader.forLanguage(KeywordLoader.loadAll(server.WebServer.KEYWORD_FILES), lang);
+        List<Keyword> keys = KeywordLoader.loadAll(server.WebServer.KEYWORD_FILES); // 三種語言 + 共用，全部參考
         Path termFile = lang.topicFile();
         List<String> topic = Files.exists(termFile) ? KeywordLoader.loadTerms(termFile) : List.of();
+        service.OpenAIDomainClassifier classifier = server.WebServer.createDomainClassifier(config);
+        if (!topic.isEmpty() && classifier != null) {
+            service.OpenAIDomainClassifier.Result domain = classifier.classify(query);
+            if (domain != null) {
+                System.out.println("AI 判斷" + (domain.is3c() ? "屬於" : "不屬於") + " 3C：" + domain.reason());
+                if (domain.is3c()) topic = List.of();
+            }
+        }
         SearchService searchService = new SearchService(engine);
         System.out.printf("搜尋「%s」（%s，%s，關鍵字 %d 個）…%n%n",
                 SearchService.withTopicTerms(query, topic), engine.name(), lang.label(), keys.size());
@@ -51,8 +59,12 @@ public class Main {
         List<WebPage> ranked = searchService.search(query, topic, keys, max, topK);
         for (int i = 0; i < ranked.size(); i++) {
             WebPage p = ranked.get(i);
-            System.out.printf("%2d. [%.1f 分]（原排名 #%d）%s%n    %s%n", i + 1, p.getScore(), p.getSearchRank(),
+            System.out.printf("%2d. [總分 %.1f = 本頁 %.1f + 子網頁加權 %.1f]（原排名 #%d）%s%n    %s%n", i + 1,
+                    p.getTotalScore(), p.getScore(), p.getTotalScore() - p.getScore(), p.getSearchRank(),
                     p.getName(), p.getUrl());
+            if (p.getTree() != null && !p.getTree().getChildren().isEmpty()) {
+                System.out.print(new model.WebTree(p.getTree()).toTreeString().indent(4));
+            }
             if (!p.matchesQuery()) System.out.println("    ※ 未提及搜尋字詞");
             if (!p.isFetched()) System.out.println("    ※ 無法抓取網頁（" + p.getFetchError() + "），以摘要計分");
             if (!p.getKeywords().isEmpty()) System.out.println("    關鍵字：" + p.getKeywords());

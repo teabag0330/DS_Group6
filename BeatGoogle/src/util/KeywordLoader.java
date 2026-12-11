@@ -82,37 +82,6 @@ public final class KeywordLoader {
         return keys;
     }
 
-    /**
-     * 依使用者搜尋的語言篩選關鍵字：去掉「只屬於其他語言檔」的關鍵字。
-     * 該語言的檔案、keywords_common.txt，以及使用者在網頁上自己加的關鍵字都會保留。
-     */
-    public static List<Keyword> forLanguage(List<Keyword> keys, QueryLanguage lang) {
-        Set<String> own = names(lang.file());
-        own.addAll(names(QueryLanguage.COMMON_FILE));
-        Set<String> other = new HashSet<>();
-        for (QueryLanguage l : QueryLanguage.values()) {
-            if (l != lang) other.addAll(names(l.file()));
-        }
-        List<Keyword> result = new ArrayList<>();
-        for (Keyword k : keys) {
-            String n = k.getName().toLowerCase(Locale.ROOT);
-            if (!other.contains(n) || own.contains(n)) result.add(k);
-        }
-        return result;
-    }
-
-    /** 關鍵字檔裡的名稱（小寫）；檔案不存在或讀不到時回傳空集合 */
-    private static Set<String> names(Path file) {
-        Set<String> set = new HashSet<>();
-        if (!Files.exists(file)) return set;
-        try {
-            for (Keyword k : load(file)) set.add(k.getName().toLowerCase(Locale.ROOT));
-        } catch (IOException e) {
-            System.err.println("[keywords] 無法讀取 " + file + "：" + e.getMessage());
-        }
-        return set;
-    }
-
     /** 讀取一行一個詞的清單（search_terms.txt）；忽略註解、空白行與重複 */
     public static List<String> loadTerms(Path file) throws IOException {
         List<String> terms = new ArrayList<>();

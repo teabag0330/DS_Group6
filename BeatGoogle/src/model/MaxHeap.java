@@ -90,7 +90,7 @@ public class MaxHeap {
 
     /** a 是否應排在 b 前面 */
     private static boolean greater(WebPage a, WebPage b) {
-        int cmp = Double.compare(a.getScore(), b.getScore());
+        int cmp = Double.compare(a.getTotalScore(), b.getTotalScore()); // 總分：本頁 + 子網頁加權
         if (cmp != 0) return cmp > 0;
         return a.getSearchRank() < b.getSearchRank();
     }

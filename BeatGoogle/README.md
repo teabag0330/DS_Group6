@@ -16,8 +16,9 @@
 ## 關鍵字設定：`keywords*.txt`
 
 `keywords.txt`（繁體中文）、`keywords_zh_cn.txt`（簡體中文）、`keywords_en.txt`（英文）、`keywords_common.txt`（不分語言：英文術語、品牌、繁簡相同的詞）。
-搜尋時依使用者輸入的語言自動選用：該語言的檔案 + `keywords_common.txt`（網頁上自己加的關鍵字一律保留）。
+不論使用者輸入什麼語言，計分時四份關鍵字檔全部參考（網頁上自己加的關鍵字也一併使用）。
 送給搜尋引擎的主題詞也依語言切換：`search_terms.txt`（手機）、`search_terms_zh_cn.txt`（手机）、`search_terms_en.txt`（cellphone）。
+若 `secrets.properties` 有 `OPENAI_API_KEY`，搜尋前會先用 AI（`OPENAI_MODEL`）判斷使用者輸入是否屬於 3C：屬於 → 不加主題詞；不屬於或判斷失敗 → 照常加。判斷規則在 `domain_prompt.txt`。
 語言判斷：簡體字多於繁體字 → 簡體中文；有其他漢字 → 繁體中文；只有英文字母 → 英文。
 不同檔案間重複的關鍵字只採用最先讀到的設定。每行 `關鍵字, 權重`，`#` 開頭為註解。正數加分、負數扣分。
 
@@ -30,6 +31,14 @@
 - 修改後**不用重啟**，下一次搜尋就會套用（伺服器每次搜尋重新讀檔）
 - 英文不分大小寫，且只比對完整單字（`RAM` 不會算到 `program`）
 - 網頁上的「關鍵字權重設定」面板可以臨時調整，存在瀏覽器 localStorage；按「重設為預設」回到三個關鍵字檔的內容
+
+## 子網頁
+
+每個搜尋結果（根網頁）抓得到時，會再往下爬同網站的子網頁，建成 WebTree：
+- 每個網頁最多 5 個子網頁、最深 2 層（連結文字或網址含搜尋字詞／關鍵字的優先）
+- 總分 = 本頁 + 子網頁分數 × 1/100 + 孫網頁分數 × 1/1000，排名依總分
+- 每層最多等 10 秒，來不及的子網頁略過
+- 設定在 `src/service/SiteCrawler.java`：`MAX_CHILDREN`、`MAX_DEPTH`、`LEVEL_WEIGHTS`、`LEVEL_TIMEOUT_SECONDS`
 
 ## 計分方式
 
@@ -59,6 +68,7 @@ keywords_zh_cn.txt               預設關鍵字與權重：簡體中文
 keywords_en.txt                  預設關鍵字與權重：英文
 keywords_common.txt              預設關鍵字與權重：不分語言（每次都用）
 src/util/QueryLanguage.java      判斷搜尋字詞的語言（繁中／簡中／英文）
+src/service/SiteCrawler.java     子網頁爬蟲（每頁 5 個、最深 2 層）
 src/Main.java                    01 命令列程式入口
 src/server/WebServer.java        前後端橋樑：HTTP 路由、JSON
 src/service/SearchService.java   02 主流程：搜尋候選 → 計分 → Top-K

@@ -24,6 +24,8 @@ public class SelfTest {
         testQueryRatioCap();
         testTitleWeight();
         testQueryLanguage();
+        testDomainReply();
+        testSubpageCrawl();
         testTopicTerms();
         testQueryMatchFirst();
         System.out.println("\n全部通過（" + passed + " 項檢查）");
@@ -184,15 +186,47 @@ public class SelfTest {
         check(util.QueryLanguage.detect("iPhone 17 battery") == util.QueryLanguage.EN, "英文");
         check(util.QueryLanguage.detect("iPhone 續航") == util.QueryLanguage.ZH_TW, "中英混合以中文為準");
 
-        // 篩選：只去掉其他語言檔的詞（用專案裡實際的關鍵字檔）
-        List<Keyword> all = List.of(new Keyword("散熱", 3), new Keyword("散热", 3), new Keyword("cooling", 3),
-                new Keyword("RAM", 2), new Keyword("自訂詞", 1));
-        List<String> tw = KeywordLoader.forLanguage(all, util.QueryLanguage.ZH_TW).stream().map(Keyword::getName).toList();
-        List<String> en = KeywordLoader.forLanguage(all, util.QueryLanguage.EN).stream().map(Keyword::getName).toList();
-        check(tw.equals(List.of("散熱", "RAM", "自訂詞")), "繁中只留繁中＋共用＋自訂：" + tw);
-        check(en.equals(List.of("cooling", "RAM", "自訂詞")), "英文只留英文＋共用＋自訂：" + en);
         check(util.QueryLanguage.EN.topicFile().toString().equals("search_terms_en.txt")
                 && util.QueryLanguage.ZH_CN.topicFile().toString().equals("search_terms_zh_cn.txt"), "各語言主題詞檔");
+    }
+
+    static void testDomainReply() {
+        String ok = "{\"choices\":[{\"message\":{\"content\":\"{\\\"is_3c\\\": true, \\\"reason\\\": \\\"手機產品\\\"}\"}}]}";
+        service.OpenAIDomainClassifier.Result r = service.OpenAIDomainClassifier.parseReplyForTest(ok);
+        check(r != null && r.is3c() && r.reason().equals("手機產品"), "AI 3C 判斷：解析 true");
+        String no = ok.replace("true", "false");
+        check(!service.OpenAIDomainClassifier.parseReplyForTest(no).is3c(), "AI 3C 判斷：解析 false");
+        check(service.OpenAIDomainClassifier.parseReplyForTest("{\"choices\":[{\"message\":{\"content\":\"不是 JSON\"}}]}") == null,
+                "AI 回覆不是 JSON 時視為失敗（照常加主題詞）");
+    }
+
+    static void testSubpageCrawl() {
+        // 權重：子網頁 × 1/100、孫網頁 × 1/1000
+        WebNode root = new WebNode(new WebPage("r", "r", "", page("x x x x x")));       // 本頁 5 × 1
+        WebNode c1 = new WebNode(new WebPage("c1", "c1", "", page("x x x x x x x x x x"))); // 10
+        WebNode c2 = new WebNode(new WebPage("c2", "c2", "", page("x x x x x")));          // 5
+        WebNode g1 = new WebNode(new WebPage("g1", "g1", "", page("x".repeat(1) + " x".repeat(24)))); // 25
+        root.addChild(c1);
+        root.addChild(c2);
+        c1.addChild(g1);
+        new WebTree(root).calculateScores(List.of(new Keyword("x", 1)), List.of(), service.SiteCrawler.LEVEL_WEIGHTS);
+        check(Math.abs(c1.getNodeScore() - (10 + 25 / 10.0)) < 1e-9, "子網頁 nodeScore = 本頁 + 孫 × 1/10（相對）：" + c1.getNodeScore());
+        check(Math.abs(root.getNodeScore() - (5 + 10 / 100.0 + 5 / 100.0 + 25 / 1000.0)) < 1e-9,
+                "根網頁總分 = 本頁 + 子 × 1/100 + 孫 × 1/1000：" + root.getNodeScore());
+        root.getWebPage().setTree(root);
+        check(root.getWebPage().getTotalScore() == root.getNodeScore()
+                && root.getWebPage().toJson(1).contains("\"children\":[{"), "總分與子網頁 JSON");
+
+        // 挑連結：同網站、不重複、不抓圖片與外站，相關的優先，最多 5 個
+        String html = "<a href='/about'>關於</a><a href='https://other.com/x'>外站</a><a href='/a.jpg'>圖</a>"
+                + "<a href='/news/1'>新聞</a><a href='/phone/review'>手機評測</a><a href='#top'>頂</a>"
+                + "<a href='https://www.site.com/about/'>關於2</a><a href='/b'>b</a><a href='/c'>c</a><a href='/d'>d</a>";
+        java.util.Set<String> visited = new java.util.HashSet<>();
+        List<String> links = service.SiteCrawler.pickLinksForTest(html, "https://site.com/", List.of("手機"), visited, 5);
+        check(links.size() == 5 && links.get(0).equals("https://site.com/phone/review"), "相關連結優先、最多 5 個：" + links);
+        check(links.stream().noneMatch(u -> u.contains("other.com") || u.endsWith(".jpg") || u.contains("#")),
+                "只抓同網站網頁");
+        check(links.stream().filter(u -> u.contains("/about")).count() == 1, "www 與結尾斜線視為同一頁");
     }
 
     static void testTopicTerms() {

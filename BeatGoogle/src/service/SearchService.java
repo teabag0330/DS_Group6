@@ -9,7 +9,9 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import model.Keyword;
+import model.WebNode;
 import model.WebPage;
+import model.WebTree;
 
 /**
  * 02 SearchService ｜ 主流程控制
@@ -22,6 +24,7 @@ public class SearchService {
 
     private final SearchEngine searchEngine;   // GoogleSearch 或 TavilySearch
     private final RankingService rankingService;
+    private boolean crawlSubpages = true;      // 是否往下爬子網頁（測試時可關閉，避免連網）
 
     public SearchService(SearchEngine searchEngine) {
         this(searchEngine, new RankingService());
@@ -30,6 +33,12 @@ public class SearchService {
     public SearchService(SearchEngine searchEngine, RankingService rankingService) {
         this.searchEngine = searchEngine;
         this.rankingService = rankingService;
+    }
+
+    /** 開關子網頁爬取 */
+    public SearchService setCrawlSubpages(boolean crawl) {
+        this.crawlSubpages = crawl;
+        return this;
     }
 
     public String engineName() {
@@ -91,11 +100,22 @@ public class SearchService {
             pages.get(i).setSearchRank(i + 1);
         }
 
+        // 挑選子網頁連結用的提示詞：搜尋字詞 + 正權重關鍵字
+        List<String> hints = new ArrayList<>(terms);
+        for (Keyword k : keys) if (k.getWeight() > 0) hints.add(k.getName());
+
         // 2. 逐一計分（下載網頁是網路 I/O，用 virtual thread 同時進行，總時間約等於最慢的一頁）
+        //    根網頁抓得到時，再往下爬子網頁（每頁最多 5 個、最深 2 層），
+        //    總分 = 本頁 + 子網頁 × 1/100 + 孫網頁 × 1/1000（SiteCrawler.LEVEL_WEIGHTS）
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
             for (WebPage page : pages) {
                 pool.submit(() -> {
                     page.calculateScore(allKeys, terms);
+                    if (crawlSubpages && page.isFetched()) {
+                        WebNode root = SiteCrawler.crawl(page, hints);
+                        new WebTree(root).calculateScores(allKeys, terms, SiteCrawler.LEVEL_WEIGHTS);
+                        page.setTree(root);
+                    }
                     page.markQueryMatch(terms);
                 });
             }

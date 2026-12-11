@@ -36,6 +36,7 @@ public class WebPage {
     private Map<String, Integer> foundCounts = new HashMap<>(); // 被 5 : 1 上限截掉的搜尋字詞：實際出現次數
     private Map<String, Integer> titleCounts = new HashMap<>(); // 各關鍵字在標題出現的次數
     private double titleScore;  // 標題加權的分數
+    private WebNode tree;       // 子網頁樹（根節點就是自己）；null 表示沒有爬子網頁
 
     public WebPage(String url, String name, String snippet) {
         this(url, name, snippet, new WordCounter(url));
@@ -138,6 +139,11 @@ public class WebPage {
 
     public boolean matchesQuery() { return matchesQuery; }
     public double getScore() { return score; }
+
+    /** 排名用的總分：有子網頁樹時為根節點的 nodeScore（本頁 + 子網頁 × 1/100 + 孫網頁 × 1/1000），否則為本頁分數 */
+    public double getTotalScore() { return tree == null ? score : tree.getNodeScore(); }
+    public void setTree(WebNode tree) { this.tree = tree; }
+    public WebNode getTree() { return tree; }
     public double getTitleScore() { return titleScore; }
     public int getTitleCount(String keyword) { return titleCounts.getOrDefault(keyword, 0); }
     public String getHtml() { return counter.getHtml(); }
@@ -151,6 +157,24 @@ public class WebPage {
     public boolean isFetched() { return counter.isLoaded(); }
     public String getFetchError() { return fetchError; }
 
+    /** 子網頁樹轉成 JSON：[{name, url, score（本頁）, nodeScore（含其子網頁）, children:[…]}] */
+    private static String childrenJson(WebNode node) {
+        StringBuilder sb = new StringBuilder("[");
+        List<WebNode> children = node.getChildren();
+        for (int i = 0; i < children.size(); i++) {
+            WebNode c = children.get(i);
+            WebPage p = c.getWebPage();
+            if (i > 0) sb.append(',');
+            sb.append("{\"name\":").append(Json.quote(p.getName()))
+                    .append(",\"url\":").append(Json.quote(p.getUrl()))
+                    .append(",\"score\":").append(Json.number(p.getScore()))
+                    .append(",\"nodeScore\":").append(Json.number(c.getNodeScore()))
+                    .append(",\"children\":").append(childrenJson(c))
+                    .append('}');
+        }
+        return sb.append(']').toString();
+    }
+
     /** 轉成回傳給前端的 JSON 物件 */
     public String toJson(int rank) {
         StringBuilder sb = new StringBuilder()
@@ -161,6 +185,8 @@ public class WebPage {
                 .append(",\"snippet\":").append(Json.quote(snippet))
                 .append(",\"score\":").append(Json.number(score))
                 .append(",\"titleScore\":").append(Json.number(titleScore))
+                .append(",\"totalScore\":").append(Json.number(getTotalScore()))
+                .append(",\"children\":").append(tree == null ? "[]" : childrenJson(tree))
                 .append(",\"matchesQuery\":").append(matchesQuery)
                 .append(",\"fetched\":").append(isFetched())
                 .append(",\"fetchError\":").append(Json.quote(fetchError))
