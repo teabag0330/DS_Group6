@@ -9,3 +9,5 @@
 | 2026/09/24 | 全體 | 完成 GitHub 專案倉庫建置與成員權限設定 | 準備開工！ |
 | 2026/09/29 | 吳敘辰 | Hw3_bouns版 | 有助於期末專案分析關鍵字 |
 | 2026/12/05           | 林宏歷    | 建構基礎Spring Boot與Keyword List           | api key有1,000次/月免費             |
+
+https://canva.link/7l6zb08d01dyql2
